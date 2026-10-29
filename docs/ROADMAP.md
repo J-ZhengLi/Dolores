@@ -6,10 +6,17 @@ user guide/architecture, not in repeated delivery summaries here.
 
 ## Active work
 
+The [harness compatibility plan](plans/harness-compatibility/README.md) is prepared
+for the 2026-10-29 planning request. Its first implementation batch is
+[HC00: contracts and feasibility](plans/harness-compatibility/hc00.md). All HC
+runtime work is unstarted. The [target contracts](design/harness-compatibility.md)
+preserve Dolores's conversation, memory and companionship ownership while aiming
+for reusable Codex/DSH plugin APIs and history migration.
+
 The [everyday harness batch index](plans/everyday-harness/README.md) is the source
 of truth for batch status. EH00–EH09 have delivered their declared scopes.
 
-- Continue with [EH10 integrated qualification](plans/everyday-harness/eh10.md).
+- [EH10 integrated qualification](plans/everyday-harness/eh10.md) remains pending.
   [EH09](plans/everyday-harness/eh09.md) passes its bounded Windows/fixture gates;
   broader daily-use and release acceptance remain in EH10.
 - Read the [umbrella scope](design/everyday-harness-implementation-plan.md) only
@@ -23,7 +30,9 @@ Implementation does not close a qualification gap automatically. Consult the
 
 Preserve existing Flutter/Rust features and user data. New requirements need an
 explicit scope decision; a historical plan is not authorization to start work.
-H21 remote task supervision remains deferred.
+H21 remains excluded from EH. The new HC plan reopens channel-bound conversation
+input and decisions for the requested IM integration; a general remote-supervision
+application remains deferred.
 
 Separate qualification/authorization is required for non-Windows releases,
 signing/public updater, cloud sync, a marketplace, bundled model hosting,

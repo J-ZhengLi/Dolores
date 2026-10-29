@@ -35,6 +35,7 @@ qualification report only when a task depends on that evidence.
 | Harness architecture changes | [Target architecture](design/evolving-harness-architecture.md), [Behavior](design/dolores-behavior.md), [Self-repair](design/harness-self-repair.md) |
 | Reviewed project lifecycle scripts | [Lifecycle hooks](design/lifecycle-hooks.md) |
 | Reuse existing harness setup | [Codex compatibility](design/codex-compatibility.md) |
+| Plan plugin compatibility, history migration or native IM | [Target contracts](design/harness-compatibility.md), [HC batches](plans/harness-compatibility/README.md) |
 | Installed developer CLI launchers | [CLI launchers](design/developer-tool-integrations.md) |
 
 Other specifications remain under `design/`, qualification records under

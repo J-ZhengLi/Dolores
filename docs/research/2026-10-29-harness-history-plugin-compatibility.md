@@ -6,6 +6,11 @@ migration and existing/future plugins. Superpowers for Codex and dsh-im,
 dsh-genui and ds-bot for DeepSeek Harness (DSH) are representative acceptance
 cases, not a closed list of plugins to rewrite.
 
+Planning now follows the [selected target contracts](../design/harness-compatibility.md)
+and [HC batch index](../plans/harness-compatibility/README.md). This note retains
+source evidence and rationale; its proposed sequence below is not the current
+implementation checklist or an acceptance claim.
+
 ## Assessment
 
 This is feasible as a layered compatibility product. JavaScript/TypeScript does
