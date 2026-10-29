@@ -13,8 +13,9 @@ test diaries out of the current acceptance index.
 Use Rust stable MSVC, Python 3.11+, Visual Studio C++ desktop
 tools/Windows SDK, CMake and a Flutter SDK compatible with the app's pubspec.
 Flutter 3.47.5 / Dart 3.13.4 is the currently recorded build baseline.
-Node is optional tooling for the browser adapter; its dependencies and lockfile
-stay under `adapters/browser/`, not the Flutter application.
+Node is optional tooling for the browser adapter and isolated DSH compatibility
+probes. Dependencies/lockfiles stay under `adapters/browser/` and `adapters/dsh/`,
+not the Flutter application. See the [DSH probe commands](adapters/dsh/README.md).
 
 From the repository root:
 

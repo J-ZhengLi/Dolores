@@ -1,0 +1,13 @@
+[package]
+name = "dolores-hc00-journal-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Deliberately isolated: HC00 must not alter the production host/profile.
+[workspace]
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json = "1"
+fs2 = "0.4"

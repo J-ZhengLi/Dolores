@@ -6,10 +6,10 @@ user guide/architecture, not in repeated delivery summaries here.
 
 ## Active work
 
-The [harness compatibility plan](plans/harness-compatibility/README.md) is prepared
-for the 2026-10-29 planning request. Its first implementation batch is
-[HC00: contracts and feasibility](plans/harness-compatibility/hc00.md). All HC
-runtime work is unstarted. The [target contracts](design/harness-compatibility.md)
+The [harness compatibility plan](plans/harness-compatibility/README.md) is in
+implementation. [HC00](plans/harness-compatibility/hc00.md) feasibility probes pass;
+[HC01](plans/harness-compatibility/hc01.md) native lifecycle integration is next.
+The [target contracts](design/harness-compatibility.md)
 preserve Dolores's conversation, memory and companionship ownership while aiming
 for reusable Codex/DSH plugin APIs and history migration.
 

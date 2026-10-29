@@ -1,7 +1,7 @@
 # Harness compatibility batches
 
-Planning requested 2026-10-29. Status: plan prepared; all implementation batches
-are unstarted. HC00 is the first executable batch. This track is independent of
+Implementation authorized 2026-10-29, with one commit after each batch. HC00's
+isolated feasibility probes pass; HC01 is next. This track is independent of
 the existing EH sequence and does not close its pending qualification.
 
 [Target contracts](../../design/harness-compatibility.md) own architecture and
@@ -11,7 +11,7 @@ API families; support must not become an allowlist of plugin-specific ports.
 
 | Batch | Outcome | Dependencies | Status | Commit |
 | --- | --- | --- | --- | --- |
-| [HC00](hc00.md) | Frozen contracts and executable feasibility probes | None | Ready to start; no probes run | — |
+| [HC00](hc00.md) | Frozen contracts and executable feasibility probes | None | Complete; production integration is separate | This batch |
 | [HC01](hc01.md) | Channel-neutral native conversation lifecycle | HC00 | Planned | — |
 | [HC02](hc02.md) | Plugin bundles and portable Codex skills | HC00 | Planned | — |
 | [HC03](hc03.md) | DSH host, native AgentFactory and core service APIs | HC01, HC02 | Planned | — |
@@ -31,9 +31,8 @@ elapsed-time estimates; scope/effort estimates follow HC00 measurements.
 - Inspect Git status/current owning code and preserve unrelated work before each
   batch. Treat listed source areas as responsibility boundaries; freeze exact
   files and test commands before edits. Use CodeGraph where indexed.
-- Proposed commit unit: one completed HC batch, with an English message. Do not
-  start implementation merely because a task is described here. User directions
-  govern execution and any changed batch boundary.
+- Commit unit: one completed HC batch, with an English message, as requested by
+  the user. Preserve batch gates and report any changed batch boundary.
 - Checkmarks require the observable result and its realistic failure/recovery
   cases. Store raw receipts under ignored `output/`; report routine checks in the
   task response. Record material design changes and unresolved gates in the batch.

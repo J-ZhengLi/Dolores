@@ -1,7 +1,7 @@
 # Harness compatibility with native conversation ownership
 
-Date: 2026-10-29. Status: selected planning direction; implementation has not
-started. The [HC batch index](../plans/harness-compatibility/README.md) owns task
+Date: 2026-10-29. Status: HC00 feasibility implemented; production integration
+starts with HC01. The [HC batch index](../plans/harness-compatibility/README.md) owns task
 status and dependencies. [Research and pinned sources](../research/2026-10-29-harness-history-plugin-compatibility.md)
 own the upstream evidence. This document owns the target contracts; it does not
 change current [acceptance](../ACCEPTANCE.md).
@@ -19,9 +19,10 @@ tools, context, renderers and workflows through these services. Reusing upstream
 JS components is compatible with that ownership; an independently running DSH
 agent followed by transcript mirroring is not the selected architecture.
 
-The user requested planning. This plan prepares implementation work and its
-gates; no runtime work, plugin installation or private-history migration has been
-performed as part of planning. Windows x64 remains the initial supported target.
+The user authorized implementation with a commit after each batch. HC00's isolated
+probes pass; [protocol and baseline](harness-compatibility-protocol.md) freeze the
+selected boundary. No production plugin activation or private-history migration
+has been performed. Windows x64 remains the initial supported target.
 
 ## Non-negotiable invariants
 
@@ -94,8 +95,9 @@ to edit every listed file in every batch.
 
 ## Durable contracts
 
-HC00 freezes versioned field/state schemas and measured capacities for these
-logical records. Existing native tables remain backward readable.
+HC00's [protocol](harness-compatibility-protocol.md) freezes version-1 field/state
+schemas and initial capacities for these records. Production wiring remains
+pending. Existing native tables remain backward readable.
 
 | Record | Required meaning |
 | --- | --- |
