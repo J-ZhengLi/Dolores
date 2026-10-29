@@ -2397,7 +2397,8 @@ class ChatController extends ChangeNotifier {
             }
             await refresh();
             if (event['evidenceWarning'] is String) {
-              error = event['evidenceWarning'] as String;
+              final warning = event['evidenceWarning'] as String;
+              error = error == null ? warning : '$error\n$warning';
               _record('Run evidence needs inspection');
             }
             changing = false;
@@ -2491,6 +2492,15 @@ class ChatController extends ChangeNotifier {
     partial = '';
     busy = false;
     stopping = false;
+    // Failure restores the composer while `changing` suppresses its debounce.
+    // Persist explicitly so Stop/reopen retains the same recovery draft.
+    if (durableDrafts && session != null) {
+      try {
+        await checkpointDraft();
+      } catch (saveFailure) {
+        error = '$failure\nDraft could not be saved: $saveFailure. Your text is still here; copy it before closing.';
+      }
+    }
   }
 
   void _notify() {

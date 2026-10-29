@@ -18,6 +18,8 @@ pub struct TaskInputs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<crate::conversation::InputOrigin>,
     pub id: String,
     pub revision: u32,
     pub position: u64,

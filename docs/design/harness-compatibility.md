@@ -1,7 +1,7 @@
 # Harness compatibility with native conversation ownership
 
-Date: 2026-10-29. Status: HC00 feasibility implemented; production integration
-starts with HC01. The [HC batch index](../plans/harness-compatibility/README.md) owns task
+Date: 2026-10-30. Status: HC00 feasibility and HC01 native conversation integration
+pass their declared gates. The [HC batch index](../plans/harness-compatibility/README.md) owns task
 status and dependencies. [Research and pinned sources](../research/2026-10-29-harness-history-plugin-compatibility.md)
 own the upstream evidence. This document owns the target contracts; it does not
 change current [acceptance](../ACCEPTANCE.md).
@@ -96,8 +96,9 @@ to edit every listed file in every batch.
 ## Durable contracts
 
 HC00's [protocol](harness-compatibility-protocol.md) freezes version-1 field/state
-schemas and initial capacities for these records. Production wiring remains
-pending. Existing native tables remain backward readable.
+schemas and initial capacities for these records. Native conversation ownership
+is implemented; plugin transport, import and delivery wiring remain pending.
+Existing native tables remain backward readable.
 
 | Record | Required meaning |
 | --- | --- |

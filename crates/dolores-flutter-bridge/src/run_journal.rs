@@ -20,6 +20,9 @@ pub(super) struct RunCoordinator {
     admission: Arc<crate::run_admission::Admission>,
 }
 impl RunCoordinator {
+    pub fn input_run(&self, id: u64) -> Option<&str> {
+        self.input_runs.get(&id).map(String::as_str)
+    }
     pub fn bind_input_run(&mut self, id: u64, run: String) {
         self.input_runs.insert(id, run);
     }
@@ -160,13 +163,22 @@ pub(super) fn lock_directory(directory: &Path) -> Result<File, String> {
     Ok(file)
 }
 pub(super) struct RunLog {
+    pub conversation: std::sync::OnceLock<dolores_core::conversation::Lease>,
+    pub unsaved_answer: Mutex<Option<String>>,
     store: Arc<dyn SessionStore>,
     pub id: String,
     sequence: Mutex<u32>,
 }
 impl RunLog {
+    pub fn check_conversation(&self) -> Result<(), String> {
+        self.conversation
+            .get()
+            .map_or(Ok(()), |lease| self.store.check_conversation(lease))
+    }
     pub fn new(store: Arc<dyn SessionStore>, id: String) -> Arc<Self> {
         Arc::new(Self {
+            conversation: Default::default(),
+            unsaved_answer: Mutex::new(None),
             store,
             id,
             sequence: Mutex::new(0),
@@ -236,6 +248,7 @@ impl ToolPlugin for LoggedTool {
         request: &ToolRequest,
         cancel: CancellationToken,
     ) -> Result<String, String> {
+        self.log.check_conversation()?;
         self.log.record(None,"toolIntent",json!({"callId":request.call_id,"name":request.name,"target":request.target,"arguments":if matches!(request.name.as_str(),"desktop_control"|"command_session") {request.query.clone()}else{None},"certainty":"Effect outcome is unknown until a result is recorded."})).await?;
         if cancel.is_cancelled() {
             return Err(crate::stopped());

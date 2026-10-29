@@ -17,6 +17,7 @@ published versions use SemVer and an ISO date.
 
 ### Fixed
 
+- Stop saves the restored conversation draft for reopening. If storage fails, the draft stays visible with guidance to copy it before closing.
 - Steering reaches an active task even when older follow-ups remain paused. Send queues messages while a task runs; use Steer on a queued message instead of separate Queue/Steer buttons in the composer. Stop and newer drafts remain available.
 - Command tools can inherit explicitly named environment variables, allowing SSH helpers to use a password or agent supplied before launch. Values stay out of tool arguments and approval records; missing variables report the actual Dolores process state.
 - Context usage stays inspectable during active runs and updates for each model request. Windows commands preserve CMD script quoting and launch PowerShell with a compatible executable path; local account identity remains available to Python's SSH fallback.

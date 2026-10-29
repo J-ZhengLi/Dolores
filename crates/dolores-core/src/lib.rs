@@ -36,6 +36,7 @@ mod mods;
 pub use mods::*;
 mod task_budget;
 pub use task_budget::*;
+pub mod conversation;
 pub mod harness_task;
 mod shared_budget;
 pub use shared_budget::*;
@@ -395,6 +396,79 @@ pub mod skill_packages;
 mod task_segment_tests;
 mod task_segments;
 pub trait SessionStore: Send + Sync {
+    /// Called once by the exclusive application owner, never on a transport reconnect.
+    fn recover_conversations(&self) -> Result<u64, String> {
+        Ok(0)
+    }
+    fn channel_binding(&self, _: &str) -> Result<Option<conversation::ChannelBinding>, String> {
+        Err("Channel bindings are unavailable in this store.".into())
+    }
+    fn channel_input(
+        &self,
+        _: &conversation::ChannelBinding,
+        _: &str,
+    ) -> Result<Option<harness_task::TaskInput>, String> {
+        Err("Channel input queue is unavailable in this store.".into())
+    }
+    fn queue_channel_input(
+        &self,
+        _: &conversation::ChannelBinding,
+        _: &str,
+        _: &str,
+    ) -> Result<harness_task::TaskInput, String> {
+        Err("Channel input queue is unavailable in this store.".into())
+    }
+    fn save_channel_binding(
+        &self,
+        _: &conversation::ChannelBinding,
+        _: Option<u32>,
+    ) -> Result<(), String> {
+        Err("Channel bindings are unavailable in this store.".into())
+    }
+    fn conversation_receipt(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<Option<conversation::Receipt>, String> {
+        Err("Conversation receipts are unavailable in this store.".into())
+    }
+    fn begin_conversation_run(
+        &self,
+        _: &RunSnapshot,
+        _: &conversation::Lease,
+    ) -> Result<(), String> {
+        Err("Conversation receipts are unavailable in this store.".into())
+    }
+    fn admit_conversation(&self, _: &conversation::Lease) -> Result<(), String> {
+        Err("Conversation receipts are unavailable in this store.".into())
+    }
+    fn check_conversation(&self, _: &conversation::Lease) -> Result<(), String> {
+        Err("Conversation ownership checks are unavailable in this store.".into())
+    }
+    fn stop_conversation(&self, _: &str, _: u64) -> Result<(), String> {
+        Ok(())
+    }
+    fn commit_conversation_turn(
+        &self,
+        _: &conversation::Lease,
+        _: &str,
+        _: &str,
+        _: &TurnMetadata,
+        _: Option<i64>,
+        _: bool,
+    ) -> Result<(), String> {
+        Err("Atomic conversation completion is unavailable in this store.".into())
+    }
+    fn claim_conversation_learning(&self, _: &conversation::Lease) -> Result<bool, String> {
+        Err("Conversation learning receipts are unavailable in this store.".into())
+    }
+    fn finish_conversation(
+        &self,
+        _: &conversation::Lease,
+        _: &serde_json::Value,
+    ) -> Result<(), String> {
+        Err("Conversation receipts are unavailable in this store.".into())
+    }
     fn lifecycle_hooks(&self, _: &str) -> Result<lifecycle_hooks::Configuration, String> {
         Ok(Default::default())
     }

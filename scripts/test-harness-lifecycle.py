@@ -111,6 +111,7 @@ class Provider(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         requests.append(body)
         messages = body['messages']
+        last_tool = next((m['content'] for m in reversed(messages) if m['role'] == 'tool'), '')
         child = 'You are a scoped child' in messages[0]['content']
         tools = [t['function']['name'] for t in body.get('tools', [])]
         assert 'PUBLIC_GATE' not in json.dumps(body) and 'PUBLIC_MALFORMED_OBSERVER' not in json.dumps(body)
@@ -120,7 +121,7 @@ class Provider(BaseHTTPRequestHandler):
             if not any(m['role'] == 'tool' for m in messages):
                 calls = [('read_skill_resource', resource())]
             else:
-                assert 'PUBLIC_RESOURCE_V1' in messages[-1]['content']
+                assert 'PUBLIC_RESOURCE_V1' in last_tool
         else:
             n = stage
             stage += 1
@@ -134,14 +135,14 @@ class Provider(BaseHTTPRequestHandler):
                 elif n == 3:
                     calls = [('read_text_file', {'path': 'input.txt'})]
                 else:
-                    assert 'PUBLIC_INPUT' in messages[-1]['content']
+                    assert 'PUBLIC_INPUT' in last_tool
             elif mode == 'remote-stop':
                 calls = [(alias, {})]
             elif mode in ('queue', 'scheduled'):
                 if n == 0:
                     calls = [('read_skill_resource', resource())]
                 else:
-                    assert ('PUBLIC_RESOURCE_V1' if mode == 'scheduled' else 'PUBLIC_RESOURCE_V2') in messages[-1]['content']
+                    assert ('PUBLIC_RESOURCE_V1' if mode == 'scheduled' else 'PUBLIC_RESOURCE_V2') in last_tool
             elif mode == 'steer':
                 if n == 0:
                     assert 'PUBLIC_SKILL_FLOW' not in messages[0]['content']
@@ -150,7 +151,7 @@ class Provider(BaseHTTPRequestHandler):
                     assert 'PUBLIC_SKILL_FLOW' in messages[0]['content']
                     calls = [('read_skill_resource', resource())]
                 else:
-                    assert 'PUBLIC_RESOURCE_V2' in messages[-1]['content']
+                    assert 'PUBLIC_RESOURCE_V2' in last_tool
             elif mode == 'schedule-create':
                 if n == 0:
                     calls = [('schedule_task', {'rule': {'kind': 'daily', 'time': '09:00', 'date': None, 'weekdays': [], 'zone': 'UTC'}, 'skill': 'flow', 'model': None})]
@@ -310,6 +311,7 @@ try:
     (directory / 'receipt.json').write_text(json.dumps(receipt, indent=2), encoding='utf-8')
     print(json.dumps(receipt))
 finally:
+    (directory / 'provider-requests.json').write_text(json.dumps(requests, indent=2), encoding='utf-8')
     if host_open:
         host.close()
     release.set()

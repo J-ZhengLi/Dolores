@@ -12,6 +12,7 @@ Records are bounded observations, not a claim that an old pass qualifies new cod
 | Area | Scope and remaining boundary | Owning record |
 | --- | --- | --- |
 | Current harness work | EH00–EH09 delivered within declared bounds; EH10 remains open. | [Current batches](plans/everyday-harness/README.md) |
+| Harness compatibility | HC00 probes and HC01 native/private synthetic conversation ownership pass their declared Windows gates. Real IM, plugin execution, group scopes and migration remain later batches. | [HC batches](plans/harness-compatibility/README.md) |
 | Child supervision | Frozen enabled models, bounded follow-ups/context inspection, individual interruption, parent Stop and retained writes pass Windows loopback fixtures. Bounded goal/queue/hooks integration passes; live-model competence remains separate. | [Child supervision](qualification/child-supervision.md) |
 | Workflow lifecycle | Combined package/connector/hook/child, goal/queue ownership, scheduled resource pins and Stop cleanup pass public Windows fixtures with process restart. Broader migration/performance and live-model acceptance remain EH10. | [Lifecycle](qualification/harness-lifecycle.md) |
 | Lifecycle hooks | Reviewed project scripts, blocking pre-events and observational post-events pass bounded Windows fixtures. Shared child hooks and frozen scheduled admission pass; other platforms and physical input remain separate. | [Hooks](qualification/lifecycle-hooks.md) |

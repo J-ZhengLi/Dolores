@@ -91,6 +91,42 @@ exercise the journal subset with synthetic IDs and fault injection. It is not a
 production API. HC01 adds native input/completion ports; HC03 checks the complete
 execution binding and permissions at each effect.
 
+### Native conversation service
+
+HC01 extracts the existing Start/execute lifecycle into the bridge's
+`conversation` module. Desktop, scheduling and the internal typed channel client
+use the same admission, context, approval, tool, save and learning path. The C ABI
+keeps its existing command shapes. HC03 still owns the production pipe adapter;
+the typed client is not an externally accessible identity-creation API.
+
+SQLite schema 53 adds a native owner epoch, host-created channel bindings and
+conversation receipts. A receipt is **accepted** once its native run and source
+identity are committed, then **admitted** before execution. The ordinary message
+pair and **completed** receipt commit together. Completed means a saved reply;
+paused task/checkpoint status remains in the message metadata and run evidence.
+Stop records **cancelled** before
+further dispatch. Failures and owner restart settle unfinished input as **failed**
+or **interrupted** without replay. Binding revision changes settle outstanding
+receipts atomically and preserve already-saved replies.
+
+The existing native input queue stores host-created provenance and a digest of
+the original channel message. Identical retries find that input or its receipt;
+changed content under the same remote identity is rejected. Steering names one
+current run, and approvals/questions must match the same source, epoch and run.
+Desktop draft text and attachments remain separate from channel input.
+
+Learning is claimed only after a saved reply, at most once per receipt. A crash
+during a claim leaves an interrupted learning attempt; reading or reconnecting
+cannot retry it. A failed reply save retains the draft and exposes the complete
+unsaved answer in the terminal event, but that buffer cannot survive loss of the
+process when storage is unavailable.
+
+HC01's native channel binding/receipt are internal service records, not the full
+ChannelBinding/InboundReceipt wire DTOs above. Only a verified profile owner's
+private text channel is enabled in the synthetic client. Group/other-principal
+memory isolation, authenticated remote binding, attachments and durable delivery
+remain HC05 gates. No external IM receipt or outbox guarantee follows from HC01.
+
 ## Acceptance, persistence and recovery
 
 1. Acquire an exclusive native store-owner lock. Another live dispatcher cannot

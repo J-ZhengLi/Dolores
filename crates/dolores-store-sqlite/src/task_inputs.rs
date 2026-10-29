@@ -65,7 +65,7 @@ fn text(value: &str) -> Result<(), String> {
         Ok(())
     }
 }
-fn save(c: &Connection, s: &str, v: &TaskInput) -> Result<(), String> {
+pub(super) fn save(c: &Connection, s: &str, v: &TaskInput) -> Result<(), String> {
     c.execute("INSERT INTO task_inputs(id,session,position,state,data) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET position=excluded.position,state=excluded.state,data=excluded.data",params![v.id,s,v.position,serde_json::to_value(v.state).map_err(storage_error)?.as_str().unwrap(),serde_json::to_string(v).map_err(storage_error)?]).map_err(storage_error)?;
     Ok(())
 }
@@ -175,6 +175,7 @@ pub(super) fn edit_in_transaction(
                 tx,
                 s,
                 &TaskInput {
+                    origin: None,
                     id: id.clone(),
                     revision: 1,
                     position,
@@ -230,6 +231,9 @@ pub(super) fn edit_in_transaction(
         } => {
             text(body)?;
             let mut v = find(tx, s, id)?;
+            if v.origin.is_some() {
+                return Err("Channel input keeps its original message identity. Cancel it and submit edited text as a new message.".into());
+            }
             if !v.state.editable() {
                 return Err("Instruction is already being delivered. Inspect its receipt.".into());
             }
@@ -281,6 +285,9 @@ pub(super) fn claim(
     let tx = c.transaction().map_err(storage_error)?;
     let state = read(&tx, s)?;
     let mut v = find(&tx, s, id)?;
+    if let Some(origin) = &v.origin {
+        super::conversation::validate_origin(&tx, s, origin)?;
+    }
     let explicit_steer = v.mode == InputMode::Steer && v.run.as_deref() == Some(run);
     if (state.suspended || state.recovery_required) && !explicit_steer {
         return Err("Task is paused. Inspect pending inputs and Resume explicitly.".into());

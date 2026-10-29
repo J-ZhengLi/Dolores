@@ -15,6 +15,8 @@ class InterruptedBridge implements ChatBridge {
   final queue = <Map<String, dynamic>>[];
   List<Map<String, dynamic>> messages = [];
   int starts = 0;
+  bool failDraftSave = false;
+  String? savedDraft;
   @override
   Future<void> open() async {}
   @override
@@ -24,6 +26,10 @@ class InterruptedBridge implements ChatBridge {
     commands.add(command);
     final id = command['id'];
     switch (command['command']) {
+      case 'saveDraft':
+        if (failDraftSave) throw StateError('fixture storage unavailable');
+        savedDraft = command['text'] as String;
+        return null;
       case 'scheduledStart':
         starts++;
         return {
@@ -72,6 +78,7 @@ class InterruptedBridge implements ChatBridge {
           'type': 'done',
           'id': id,
           'error': 'Response stopped. Your message was not saved.',
+          if (failDraftSave) 'evidenceWarning': 'Fixture receipt could not be saved.',
           'recovery': {
             'kind': 'stopped',
             'retryable': false,
@@ -259,6 +266,35 @@ void main() {
         );
         expect(bridge.commands.where((c) => c['command'] == 'start').length, 2);
         await tester.pumpWidget(const SizedBox());
+        chat.dispose();
+      },
+    );
+  }
+  for (final failSave in [false, true]) {
+    testWidgets(
+      'Stop persists recovery draft or retains it with a storage error: $failSave',
+      (tester) async {
+        final bridge = InterruptedBridge(false);
+        final chat = ChatController(bridge)
+          ..loading = false
+          ..configured = true
+          ..session = 'audit'
+          ..durableDrafts = true
+          ..draft = 'Original request';
+        await chat.send();
+        await tester.pump(const Duration(milliseconds: 100));
+        bridge.failDraftSave = failSave;
+        await chat.stop();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(chat.busy, isFalse);
+        expect(chat.draft, 'Original request');
+        if (failSave) {
+          expect(chat.error, contains('Draft could not be saved'));
+          expect(chat.error, contains('copy it before closing'));
+          expect(chat.error, contains('Fixture receipt could not be saved'));
+        } else {
+          expect(bridge.savedDraft, 'Original request');
+        }
         chat.dispose();
       },
     );

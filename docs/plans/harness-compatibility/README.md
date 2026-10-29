@@ -1,7 +1,7 @@
 # Harness compatibility batches
 
 Implementation authorized 2026-10-29, with one commit after each batch. HC00's
-isolated feasibility probes pass; HC01 is next. This track is independent of
+isolated feasibility probes and HC01's native/synthetic gates pass. This track is independent of
 the existing EH sequence and does not close its pending qualification.
 
 [Target contracts](../../design/harness-compatibility.md) own architecture and
@@ -11,8 +11,8 @@ API families; support must not become an allowlist of plugin-specific ports.
 
 | Batch | Outcome | Dependencies | Status | Commit |
 | --- | --- | --- | --- | --- |
-| [HC00](hc00.md) | Frozen contracts and executable feasibility probes | None | Complete; production integration is separate | This batch |
-| [HC01](hc01.md) | Channel-neutral native conversation lifecycle | HC00 | Planned | — |
+| [HC00](hc00.md) | Frozen contracts and executable feasibility probes | None | Complete; production integration is separate | `6298eb2` |
+| [HC01](hc01.md) | Channel-neutral native conversation lifecycle | HC00 | Complete; real channel/delivery qualification remains separate | — |
 | [HC02](hc02.md) | Plugin bundles and portable Codex skills | HC00 | Planned | — |
 | [HC03](hc03.md) | DSH host, native AgentFactory and core service APIs | HC01, HC02 | Planned | — |
 | [HC04](hc04.md) | Source-preserving history import and native continuation | HC01 | Planned | — |

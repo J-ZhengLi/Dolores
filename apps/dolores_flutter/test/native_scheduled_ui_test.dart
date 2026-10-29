@@ -89,7 +89,17 @@ void main() {
           final names = (body['tools'] as List? ?? []).map(
             (t) => t['function']['name'],
           );
-          final creation = names.contains('schedule_task');
+          final creation = !(messages.first['content'] as String).contains(
+            'This is an occurrence of the user',
+          );
+          final userIndex = messages.lastIndexWhere((m) => m['role'] == 'user');
+          final started = messages
+              .skip(userIndex + 1)
+              .any(
+                (m) => (m['tool_calls'] as List? ?? []).any(
+                  (c) => c['function']['name'] == 'schedule_task',
+                ),
+              );
           if (!creation && failOccurrence) {
             request.response.statusCode = 503;
             await request.response.close();
@@ -97,7 +107,25 @@ void main() {
           }
           final Map<String, dynamic> delta;
           final String reason;
-          if (creation && messages.last['role'] == 'user') {
+          if (creation && !started && !names.contains('schedule_task')) {
+            expect(names, contains('discover_tools'));
+            delta = {
+              'tool_calls': [
+                {
+                  'index': 0,
+                  'id': 'discover-schedule',
+                  'type': 'function',
+                  'function': {
+                    'name': 'discover_tools',
+                    'arguments': jsonEncode({
+                      'names': ['schedule_task'],
+                    }),
+                  },
+                },
+              ],
+            };
+            reason = 'tool_calls';
+          } else if (creation && !started) {
             delta = {
               'tool_calls': [
                 {
@@ -188,10 +216,14 @@ void main() {
         'action': 'runNow',
       }))['claimed'][0];
       await call('scheduledStart', {'occurrence': claimed['id'], 'id': 32022});
-      expect((await finish(32022))['error'], isNotNull);
+      expect((await finish(32022))['error'], isNull);
       await call('scheduledTick');
       final failedListing = (await call('scheduledTasks'))['items'] as List;
-      expect(failedListing.single['occurrences'][0]['state'], 'failed');
+      expect(failedListing.single['occurrences'][0]['state'], 'paused');
+      expect(
+        failedListing.single['occurrences'][0]['error'],
+        contains('Inspect the saved result'),
+      );
       failOccurrence = false;
       var retries = 0;
       final host = ScheduledHost(
@@ -228,7 +260,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Failed'), findsOneWidget);
+      expect(find.text('Paused'), findsOneWidget);
       final beforeRetry = requests;
       await tester.pump(const Duration(seconds: 2));
       expect(requests, beforeRetry);
@@ -243,7 +275,7 @@ void main() {
       await tester.runAsync(host.refresh);
       await tester.pumpAndSettle();
       final history = (host.items.single['occurrences'] as List).cast<Map>();
-      expect(history.any((o) => o['state'] == 'failed'), isTrue);
+      expect(history.any((o) => o['state'] == 'paused'), isTrue);
       expect(history.any((o) => o['state'] == 'succeeded'), isTrue);
       final sourceMessages = (await call('messagesPage', {
         'session': source,
@@ -303,7 +335,7 @@ void main() {
         const JsonEncoder.withIndent('  ').convert({
           'mode': 'Rendered controls with normal Rust bridge and loopback provider; no real-model/native-pointer claim',
           'task': task['id'],
-          'failedHistoryRetained': true,
+          'pausedHistoryRetained': true,
           'explicitRunNow': retries,
           'retainedSource': source,
           'retainedResults': resultMessages.keys.toList(),

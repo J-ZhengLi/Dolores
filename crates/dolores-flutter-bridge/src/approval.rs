@@ -52,6 +52,9 @@ impl ToolApproval for RunApproval {
         if cancel.is_cancelled() {
             return Err(stopped());
         }
+        if let Some(log) = &self.log {
+            log.check_conversation()?;
+        }
         if let Some(policy) = &self.policy {
             policy.recheck()?;
         }

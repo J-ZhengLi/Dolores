@@ -57,6 +57,13 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
           if (ready()) return;
         } while (DateTime.now().isBefore(end));
+        File('${directory.parent.path}/stop-visible-labels.txt')
+            .writeAsStringSync(
+              tester
+                  .widgetList<Text>(find.byType(Text, skipOffstage: false))
+                  .map((w) => w.data ?? w.textSpan?.toPlainText() ?? '')
+                  .join('\n'),
+            );
         fail('Stop/recovery operation did not finish');
       }
 
@@ -166,6 +173,7 @@ void main() {
       await waitUntil(() => !chat.busy && !chat.changing);
       expect(chat.error, contains('stopped'));
       expect(chat.draft, prompt);
+      expect(await call('savedDraft', {'session': session}), prompt);
       expect(file.readAsBytesSync(), bytes);
       expect(chat.toolRecords.single['status'], 'created');
       final runs = await call('runs', {'session': session});
@@ -188,7 +196,8 @@ void main() {
             home: Builder(
               builder: (context) => Scaffold(
                 body: TextButton(
-                  onPressed: () => showRunHistory(context, chat),
+                  onPressed: () =>
+                      showRunHistory(context, chat, run: run['id'] as String),
                   child: const Text('History'),
                 ),
               ),
@@ -196,10 +205,18 @@ void main() {
           ),
         );
         await tester.tap(find.text('History'));
-        await waitUntil(() => find.byType(ListTile).evaluate().isNotEmpty);
-        await tester.tap(find.byType(ListTile).first);
         await waitUntil(
-          () => find.text('Prepare resume draft').evaluate().isNotEmpty,
+          () =>
+              find
+                  .widgetWithText(TextButton, 'Prepare resume draft')
+                  .evaluate()
+                  .isNotEmpty &&
+              tester
+                      .widget<TextButton>(
+                        find.widgetWithText(TextButton, 'Prepare resume draft'),
+                      )
+                      .onPressed !=
+                  null,
         );
         await tester.ensureVisible(find.text('Prepare resume draft'));
         await tester.tap(find.text('Prepare resume draft'));

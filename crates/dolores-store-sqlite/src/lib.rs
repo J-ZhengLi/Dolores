@@ -37,7 +37,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const SCHEMA_VERSION: i64 = 52;
+pub const SCHEMA_VERSION: i64 = 53;
 pub struct SqliteStore {
     connection: Mutex<Connection>,
 }
@@ -47,6 +47,9 @@ mod attention;
 #[cfg(test)]
 mod attention_tests;
 mod companionship;
+mod conversation;
+#[cfg(test)]
+mod conversation_tests;
 mod drafts;
 mod experience;
 #[cfg(test)]
@@ -90,7 +93,7 @@ impl SqliteStore {
         connection
             .busy_timeout(std::time::Duration::from_secs(5))
             .map_err(storage_error)?;
-        connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;
+        connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;
             CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, updated_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, role TEXT NOT NULL, content TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS messages_session ON messages(session_id, id);
@@ -324,6 +327,9 @@ impl SqliteStore {
                 CREATE TABLE IF NOT EXISTS run_segments(run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,through_sequence INTEGER NOT NULL,checkpoint TEXT NOT NULL CHECK(length(CAST(checkpoint AS BLOB))<=131072),PRIMARY KEY(run_id,ordinal));
                 PRAGMA user_version=52; COMMIT;").map_err(storage_error)?;
         }
+        if version < 53 {
+            conversation::migrate(&connection)?;
+        }
         Ok(Self {
             connection: Mutex::new(connection),
         })
@@ -334,6 +340,91 @@ impl SqliteStore {
 }
 
 impl SessionStore for SqliteStore {
+    fn recover_conversations(&self) -> Result<u64, String> {
+        self.recover_conversation_owner()
+    }
+    fn channel_binding(
+        &self,
+        id: &str,
+    ) -> Result<Option<dolores_core::conversation::ChannelBinding>, String> {
+        self.read_channel_binding(id)
+    }
+    fn channel_input(
+        &self,
+        binding: &dolores_core::conversation::ChannelBinding,
+        message: &str,
+    ) -> Result<Option<dolores_core::harness_task::TaskInput>, String> {
+        self.read_channel_input(binding, message)
+    }
+    fn queue_channel_input(
+        &self,
+        binding: &dolores_core::conversation::ChannelBinding,
+        message: &str,
+        text: &str,
+    ) -> Result<dolores_core::harness_task::TaskInput, String> {
+        self.enqueue_channel_input(binding, message, text)
+    }
+    fn save_channel_binding(
+        &self,
+        value: &dolores_core::conversation::ChannelBinding,
+        expected: Option<u32>,
+    ) -> Result<(), String> {
+        self.put_channel_binding(value, expected)
+    }
+    fn conversation_receipt(
+        &self,
+        source: &str,
+        input: &str,
+    ) -> Result<Option<dolores_core::conversation::Receipt>, String> {
+        self.read_conversation_receipt(source, input)
+    }
+    fn begin_conversation_run(
+        &self,
+        run: &dolores_core::RunSnapshot,
+        lease: &dolores_core::conversation::Lease,
+    ) -> Result<(), String> {
+        self.insert_conversation_run(run, lease)
+    }
+    fn admit_conversation(&self, lease: &dolores_core::conversation::Lease) -> Result<(), String> {
+        self.admit_conversation_input(lease)
+    }
+    fn check_conversation(&self, lease: &dolores_core::conversation::Lease) -> Result<(), String> {
+        self.check_conversation_input(lease)
+    }
+    fn stop_conversation(&self, run: &str, epoch: u64) -> Result<(), String> {
+        self.stop_conversation_input(run, epoch)
+    }
+    fn claim_conversation_learning(
+        &self,
+        lease: &dolores_core::conversation::Lease,
+    ) -> Result<bool, String> {
+        self.claim_conversation_learning_once(lease)
+    }
+    fn finish_conversation(
+        &self,
+        lease: &dolores_core::conversation::Lease,
+        outcome: &serde_json::Value,
+    ) -> Result<(), String> {
+        self.finish_conversation_input(lease, outcome)
+    }
+    fn commit_conversation_turn(
+        &self,
+        lease: &dolores_core::conversation::Lease,
+        user: &str,
+        assistant: &str,
+        metadata: &TurnMetadata,
+        expected: Option<i64>,
+        consume_draft: bool,
+    ) -> Result<(), String> {
+        self.save_turn(
+            &lease.execution.session,
+            (user, assistant),
+            Some(metadata),
+            expected,
+            consume_draft,
+            Some(lease),
+        )
+    }
     fn lifecycle_hooks(
         &self,
         root: &str,
@@ -1558,7 +1649,7 @@ impl SessionStore for SqliteStore {
         Ok(())
     }
     fn commit_turn(&self, id: &str, user: &str, assistant: &str) -> Result<(), String> {
-        self.save_turn(id, user, assistant, None, None, true)
+        self.save_turn(id, (user, assistant), None, None, true, None)
     }
     fn commit_turn_metadata(
         &self,
@@ -1567,7 +1658,7 @@ impl SessionStore for SqliteStore {
         assistant: &str,
         metadata: &TurnMetadata,
     ) -> Result<(), String> {
-        self.save_turn(id, user, assistant, Some(metadata), None, true)
+        self.save_turn(id, (user, assistant), Some(metadata), None, true, None)
     }
     fn commit_turn_preserving_draft(
         &self,
@@ -1576,7 +1667,7 @@ impl SessionStore for SqliteStore {
         assistant: &str,
         metadata: &TurnMetadata,
     ) -> Result<(), String> {
-        self.save_turn(id, user, assistant, Some(metadata), None, false)
+        self.save_turn(id, (user, assistant), Some(metadata), None, false, None)
     }
     fn commit_continuation(
         &self,
@@ -1586,7 +1677,14 @@ impl SessionStore for SqliteStore {
         assistant: &str,
         metadata: &TurnMetadata,
     ) -> Result<(), String> {
-        self.save_turn(id, user, assistant, Some(metadata), Some(expected), true)
+        self.save_turn(
+            id,
+            (user, assistant),
+            Some(metadata),
+            Some(expected),
+            true,
+            None,
+        )
     }
     fn preferences(&self) -> Result<ConnectionPreferences, String> {
         self.read_preferences()
@@ -1757,14 +1855,18 @@ impl SqliteStore {
     fn save_turn(
         &self,
         id: &str,
-        user: &str,
-        assistant: &str,
+        turn: (&str, &str),
         metadata: Option<&TurnMetadata>,
         expected: Option<i64>,
         consume_draft: bool,
+        lease: Option<&dolores_core::conversation::Lease>,
     ) -> Result<(), String> {
+        let (user, assistant) = turn;
         let mut connection = self.lock()?;
         let transaction = connection.transaction().map_err(storage_error)?;
+        let completion = lease
+            .map(|lease| conversation::check_completion(&transaction, lease))
+            .transpose()?;
         if let Some(expected) = expected {
             let latest: Option<i64> = transaction
                 .query_row(
@@ -1779,6 +1881,9 @@ impl SqliteStore {
         }
         transaction.execute("INSERT INTO messages(session_id,role,content) VALUES(?1,'user',?2),(?1,'assistant',?3)", params![id,user,assistant]).map_err(storage_error)?;
         let assistant_id = transaction.last_insert_rowid();
+        if let Some(receipt) = completion {
+            conversation::complete(&transaction, receipt, assistant_id)?;
+        }
         if consume_draft {
             attachments::commit_draft(&transaction, id, assistant_id - 1)?;
         }

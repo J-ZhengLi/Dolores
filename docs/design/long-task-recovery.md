@@ -28,6 +28,12 @@ settled boundary, preserving instructions and archived full receipts.
 
 ## Continue
 
+Stop restores the original draft unless a newer draft already exists, then saves
+that recovery draft explicitly before the terminal update finishes. Scheduled,
+queued and continuation inputs do not become invented composer text. A failed
+draft save retains the visible text and reports the storage error with guidance
+to copy it; it cannot promise recovery after process loss while storage is unavailable.
+
 Continue appears on the latest saved paused assistant message. Send or clear an existing draft first. The host validates the source ID and exact recovery input before starting and again during execution. The continuation's message pair is appended only if that source remains latest inside the same SQLite transaction. Old IDs, another session and modified recovery input are refused. A failed or cancelled continuation leaves the original saved segment available; it does not restore the synthetic recovery input into the composer.
 
 The next run uses the currently selected model, request settings, working folder and enabled guidance/skills/tools. The last user context message carries JSON containing the original task, saved partial response and accumulated completed tool receipts. The host labels these fields untrusted and instructs the model to preserve completed effects, inspect current files when needed and request fresh tools/approvals. No pending call is resumed and no old approval is reused. This instruction helps models avoid duplicate work; it does not guarantee every model will follow it. Each new tool invocation still needs a separate decision.

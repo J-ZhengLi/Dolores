@@ -32,8 +32,12 @@ class Fixture(BaseHTTPRequestHandler):
         messages=payload['messages'];system=messages[0]['content']
         scheduled='This is an occurrence of the user' in system
         names=[t['function']['name'] for t in payload.get('tools',[])]
-        first=messages[-1]['role']=='user'
-        if scheduled and mode=='approval' and first:
+        user_index=max(i for i,m in enumerate(messages) if m['role']=='user')
+        first=not any(c['function']['name']!='discover_tools' for m in messages[user_index+1:] for c in m.get('tool_calls',[]))
+        if not scheduled and first and not {'schedule_task','manage_scheduled_task'}.issubset(names):
+            assert 'discover_tools' in names
+            calls=[{'index':0,'id':'discover-scheduling','type':'function','function':{'name':'discover_tools','arguments':json.dumps({'names':['schedule_task','manage_scheduled_task']})}}]
+        elif scheduled and mode=='approval' and first:
             calls=[{'index':0,'id':'read','type':'function','function':{'name':'read_text_file','arguments':json.dumps({'path':'public-note.txt'})}}]
         elif not scheduled and first and mode!='changeSkill' and 'schedule_task' in names:
             call={'rule':{'kind':'weekdays','time':'21:00','date':None,'weekdays':[0,1,2,3,4],'zone':'Asia/Shanghai'},'skill':None if mode=='unpinned' else 'daily-report','model':None}
@@ -59,7 +63,7 @@ class Fixture(BaseHTTPRequestHandler):
                 if 'DAILY-REPORT-PINNED-V1' in system or 'using the pinned skill' in system:
                     handoff_errors.append('An unpinned occurrence inherits or claims a pinned skill')
             else:assert 'DAILY-REPORT-PINNED-V1' in system
-            current_request=messages[-1]['content'] if first else next(m['content'] for m in reversed(messages) if m['role']=='user')
+            current_request=messages[user_index]['content']
             if not current_request.startswith('Run the saved task for this occurrence now.'):
                 handoff_errors.append('Historical setup request is still the active execution instruction')
             if 'Original scheduling request (historical provenance): ' not in current_request:
@@ -149,7 +153,11 @@ try:
                 assert not host.envelope('scheduledManage',task=listing()['task']['id'],revision=listing()['task']['revision'],action='runNow')['ok']
                 host.call('cancel',id=4)
         done,_,_=run_now(4,stop);assert done.get('error') and listing()['occurrences'][0]['state']=='cancelled'
-        mode='offline';done,_,_=run_now(5);assert done.get('error') and listing()['occurrences'][0]['state']=='failed'
+        mode='offline';done,_,offline=run_now(5)
+        assert not done.get('error') and listing()['occurrences'][0]['state']=='paused'
+        assert host.call('runs',session=offline['session'])[0]['state']=='paused'
+        assert 'Inspect the saved result' in listing()['occurrences'][0]['error']
+        assert host.call('scheduledTick')['claimed']==[]
         mode='normal';manage('pause');assert listing()['task']['paused']
         manage('skip');assert any(o['state']=='skipped' for o in listing()['occurrences'])
         # Run now is deliberate even when recurrence is paused.
@@ -188,4 +196,6 @@ try:
         report={'ok':True,'evidence':'normal packaged native C ABI with public provider and injected due clock','cases':['creation duplicate guard','due claim/report/result','already-saved execution handoff with pinned and unpinned skills','reviewed file read','Stop while waiting','overlap refusal','offline recovery','pause/skip/run now/stale revision','disabled skill refusal and conversational version recovery','restart claim prepared'], 'requests':len(requests),'tickMaxMs':round(max(samples),3),'summaryBytes':len(json.dumps(summary).encode())}
         (directory/'save.json').write_text(json.dumps(report,indent=2));print(json.dumps(report))
         server.shutdown()
-finally:host.close()
+finally:
+    (directory/'provider-requests.json').write_text(json.dumps(requests,indent=2),encoding='utf-8')
+    host.close()

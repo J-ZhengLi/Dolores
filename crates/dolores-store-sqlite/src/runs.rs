@@ -4,42 +4,50 @@ use rusqlite::{params, OptionalExtension};
 
 impl SqliteStore {
     pub(crate) fn insert_run(&self, run: &RunSnapshot) -> Result<(), String> {
-        run.settings.validate()?;
-        if run.tools.len() > dolores_core::MAX_REGISTERED_TOOLS {
-            return Err(format!("The tool catalog exceeds {} registrations. Disable an unused external tool connection and retry; your draft remains.", dolores_core::MAX_REGISTERED_TOOLS));
-        }
-        if run.state != RunState::Prepared
-            || run.sequence != 0
-            || run.id.len() != 36
-            || run.input.len() > dolores_core::MAX_INPUT_BYTES
-        {
-            return Err("Run snapshot is invalid.".into());
-        }
         let mut conn = self.lock()?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(storage_error)?;
-        let count: u32 = tx
-            .query_row(
-                "SELECT count(*) FROM runs WHERE thread=?1",
-                [&run.thread],
-                |r| r.get(0),
-            )
-            .map_err(storage_error)?;
-        if count >= 100 {
-            return Err("This chat has 100 retained runs. Start a new chat to continue without deleting evidence.".into());
-        }
-        tx.execute(
-            "INSERT INTO runs(id,thread,data) VALUES(?1,?2,?3)",
-            params![
-                run.id,
-                run.thread,
-                serde_json::to_string(run).map_err(storage_error)?
-            ],
-        )
-        .map_err(storage_error)?;
+        insert(&tx, run)?;
         tx.commit().map_err(storage_error)
     }
+}
+
+pub(crate) fn insert(tx: &rusqlite::Transaction<'_>, run: &RunSnapshot) -> Result<(), String> {
+    run.settings.validate()?;
+    if run.tools.len() > dolores_core::MAX_REGISTERED_TOOLS {
+        return Err(format!("The tool catalog exceeds {} registrations. Disable an unused external tool connection and retry; your draft remains.", dolores_core::MAX_REGISTERED_TOOLS));
+    }
+    if run.state != RunState::Prepared
+        || run.sequence != 0
+        || run.id.len() != 36
+        || run.input.len() > dolores_core::MAX_INPUT_BYTES
+    {
+        return Err("Run snapshot is invalid.".into());
+    }
+    let count: u32 = tx
+        .query_row(
+            "SELECT count(*) FROM runs WHERE thread=?1",
+            [&run.thread],
+            |r| r.get(0),
+        )
+        .map_err(storage_error)?;
+    if count >= 100 {
+        return Err("This chat has 100 retained runs. Start a new chat to continue without deleting evidence.".into());
+    }
+    tx.execute(
+        "INSERT INTO runs(id,thread,data) VALUES(?1,?2,?3)",
+        params![
+            run.id,
+            run.thread,
+            serde_json::to_string(run).map_err(storage_error)?
+        ],
+    )
+    .map_err(storage_error)?;
+    Ok(())
+}
+
+impl SqliteStore {
     pub(crate) fn append_event(
         &self,
         id: &str,
