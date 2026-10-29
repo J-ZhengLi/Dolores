@@ -2,8 +2,9 @@
 
 Research date: 2026-10-29. Status: architectural recommendation, not implemented
 compatibility or a qualification result. Requested targets are chat-history
-migration and existing plugins, specifically Superpowers for Codex and dsh-im,
-dsh-genui and ds-bot for DeepSeek Harness (DSH).
+migration and existing/future plugins. Superpowers for Codex and dsh-im,
+dsh-genui and ds-bot for DeepSeek Harness (DSH) are representative acceptance
+cases, not a closed list of plugins to rewrite.
 
 ## Assessment
 
@@ -13,21 +14,35 @@ can execute plugins while Rust owns the desktop integration. The expensive part
 is reproducing the services, lifecycle, conversation semantics and UI environment
 that a plugin expects from its original host.
 
+The product requirement is native conversation ownership: Dolores controls
+identity, context, memory and learning, turn admission, tools, scheduling and
+companionship across desktop and IM. A polished Dolores UI over a foreign agent
+loop does not satisfy that requirement. UI reuse and execution ownership are
+independent decisions.
+
+Ownership does not require every subsystem to be reimplemented in Rust. Dolores
+can adopt upstream JS session, projection, tool and lifecycle components as part
+of its own implementation. The boundary is one governed conversation system,
+not the source language or authorship of each component.
+
 Recommend three complementary surfaces:
 
 1. Import conversations into a versioned, source-preserving archive and offer
    **Continue with Dolores** as a new branch using Dolores's own engine.
 2. Install portable skill/plugin bundles into Dolores's own managed collection.
    Superpowers is the first concrete target.
-3. Embed GenUI's public renderer directly, and host the real DSH runtime for
-   dsh-im and ds-bot, which need its session and application services. Show those
-   conversations and plugin surfaces inside Dolores, with the executing engine
-   identified. Add other native DSH adapters when they provide a concrete benefit.
+3. Build a reusable DSH-compatible extension host: retain real JavaScript/Cordis
+   loading and lifecycle machinery, implement supported DSH services over Dolores
+   ownership, and allow unchanged plugin packages within that API/version scope.
+   Embed plugin web surfaces where useful. Add missing service families once for
+   all their consumers rather than rewriting each newly desired plugin.
 
 The user's Codex requirement primarily concerns skill management. A full Codex
-engine backend is therefore an optional later capability, not a prerequisite for
-the first useful release. DSH's selected plugins determine a broader runtime/UI
-boundary than a generic tool plugin does.
+engine backend is therefore optional interoperability, not part of the native
+companion path. A complete DSH engine backend is also a possible separate feature,
+but is not the recommended solution to native plugin compatibility. General
+compatibility is an ongoing versioned API commitment; the first named plugins
+exercise that design without defining its eventual scope.
 
 ## Dolores baseline
 
@@ -40,8 +55,8 @@ implementation in this checkout.
 | Codex setup compatibility | Profile/project discovery, instructions, skills, configured stdio MCP and a synchronous command-hook subset | Plugin package/catalog resolution and lifecycle; chat import; broader host APIs |
 | Source and packaged skills | Source discovery, exact selected snapshots, resources, enable/disable, ZIP install and retained versions | Multi-skill bundle identity, repository/catalog sources, atomic bundle update/removal and tool-capability mapping |
 | SQLite conversations | Messages, attachment references, per-turn metadata, branches and durable run evidence | Foreign identities/events, migration receipts, source snapshots and a normalized external timeline |
-| Rust tools and registry | Typed preparation/invocation, cancellation, dependency metadata and pinned registrations | Executable JS plugin hosting and a backend interface for a whole foreign agent loop |
-| Flutter UI | History, run controls, approvals, settings and native shell | External backend event projection and web rendering for foreign UI contributions |
+| Rust tools and registry | Typed preparation/invocation, cancellation, dependency metadata and pinned registrations | Executable JS hosting and DSH-facing services connected to native conversation ownership |
+| Flutter UI | History, run controls, approvals, settings and native shell | Shared native event presentation and web rendering for plugin UI contributions |
 
 Owning sources: [Codex setup](../design/codex-compatibility.md),
 [skills](../design/project-skills.md),
@@ -68,8 +83,8 @@ the research date. Version-pinned links below own the implementation claims.
 | --- | --- | --- |
 | Superpowers | Author version 7.0.1, `2ce8aa15d05bd57213e6f746f953aafb7ded7a8b`; official marketplace copy independently reports 6.3.0 | Native multi-skill bundle support |
 | dsh-genui | `@changfenhuang/dsh-genui` 0.15.0, `815e2e5701f5b6eb4ebcc072ec20ed76ed5b2073` | Native Dolores engine with embedded GenUI renderer; full DSH plugin mode optional |
-| dsh-im | `@xmanrui/dsh-im` 5.7.0, `e278ac7da82384e6e21d907c606db6545fdc1d1e` | Managed DSH runtime with its existing channel and management services |
-| ds-bot | `ds-bot` 0.2.3, `4a7b55069ad300eae8be42a74f31bc170b40ead7` | Same DSH profile as IM, initially retaining its web UI |
+| dsh-im | `@xmanrui/dsh-im` 5.7.0, `e278ac7da82384e6e21d907c606db6545fdc1d1e` | First prove native control through its external-consumer API; broaden generic session/channel services for other modes |
+| ds-bot | `ds-bot` 0.2.3, `4a7b55069ad300eae8be42a74f31bc170b40ead7` | Advanced compatibility test for multi-session workflows, state and UI under Dolores ownership |
 | DSH runtime | Development revision `f3803c96974ad4a94195fb97e5c637e9c2a3afe3`, root version 0.2.2-alpha.2 | Candidate runtime baseline; select a version supported by the actual plugin set |
 | Codex | Local CLI 0.164.0-alpha.11.1, generated App Server schemas plus current official docs | History APIs now; full engine backend optional later |
 
@@ -135,17 +150,39 @@ importing history, with a readable fallback for unsupported versions.
 [Host contribution](https://github.com/omdsh-dev/dsh-genui/blob/815e2e5701f5b6eb4ebcc072ec20ed76ed5b2073/src/plugin/index.ts#L216),
 [client integration](https://github.com/omdsh-dev/dsh-genui/blob/815e2e5701f5b6eb4ebcc072ec20ed76ed5b2073/src/client/index.tsx)
 
-### IM and DS Bot: preserve the original service environment
+### IM and DS Bot: services to preserve under native ownership
 
 dsh-im requires connection, credential and gateway services, then session and
 workspace controllers. Its public host service covers inbound messages, checked
 history, delivery and targets. Its documented `dshImClient` v1 lets a custom React
 shell render the management panel, but still requires its host RPC and lifetime.
-It already integrates DS Bot through the same host's `/api/bot` route. Running
-both in one compatible DSH profile preserves that existing composition.
+It already integrates DS Bot through the same host's `/api/bot` route. A faithful
+compatibility host must preserve such plugin-to-plugin composition. Running the
+full original DSH profile preserves it more directly, but also delegates native
+conversation control and therefore does not meet the companion requirement.
 [Host](https://github.com/xmanrui/dsh-im/blob/e278ac7da82384e6e21d907c606db6545fdc1d1e/plugin-src/host/index.mjs#L32),
 [panel integration](https://github.com/xmanrui/dsh-im/blob/e278ac7da82384e6e21d907c606db6545fdc1d1e/docs/client-integration.md),
 [DS Bot adapter](https://github.com/xmanrui/dsh-im/blob/e278ac7da82384e6e21d907c606db6545fdc1d1e/plugin-src/host/ds-bot-client.mjs#L20)
+
+There is a narrower public path for a first native-control proof. dsh-im documents
+`consumerMode: external-consumer` and the host-only `dshIm.consumeInbound`
+service for Feishu/Lark text. The consumer owns its durable store and decides
+when to wake its agent. Native DSH session handling, cards and slash commands
+are disabled in that mode; loss of the consumer fails closed. Checked reply/send
+operations provide outgoing delivery. The runtime sets its native bridge to
+null and forwards incoming events exclusively to the external consumer.
+[External-consumer contract](https://github.com/xmanrui/dsh-im/blob/e278ac7da82384e6e21d907c606db6545fdc1d1e/PROACTIVE_DELIVERY.en.md#L399),
+[runtime implementation](https://github.com/xmanrui/dsh-im/blob/e278ac7da82384e6e21d907c606db6545fdc1d1e/src/channels/feishu/feishu-runtime.mjs#L369)
+
+This service is in-process Cordis, so a small companion JS bridge must forward
+events to Dolores and invoke delivery methods. Returning `accepted: true` requires
+durable application acceptance, not a volatile IPC queue. Qualify startup before
+enabling a channel so it cannot temporarily use standalone conversation handling.
+The current public slice is Feishu/Lark text only; media and other channels need
+additional APIs. It is an early proof of native ownership and service reuse, not
+a substitute for general plugin compatibility or an assertion that every channel
+already exposes this mode.
+[Consumer implementation](https://github.com/xmanrui/dsh-im/blob/e278ac7da82384e6e21d907c606db6545fdc1d1e/plugin-src/host/delivery-service.mjs#L498)
 
 The installable `ds-bot` plugin depends on DSH model, tool, prompt, session,
 workspace and connection services. Its web client expects the session and
@@ -164,6 +201,27 @@ archive through an inert importer; do not boot this plugin over copied live stat
 just to browse old messages. Operational team migration is a separate step that
 must account for bot/team state, workspaces and connection setup.
 [Restart behavior](https://github.com/Fei2411/DS-Bot/blob/4a7b55069ad300eae8be42a74f31bc170b40ead7/ds-bot/src/host/resume.js#L386)
+
+For native compatibility, bot workflows may request child sessions, handoffs,
+memory operations and future turns through implemented host services. Dolores
+must admit and record those operations. Mirroring the completed transcripts of
+an independently running DS Bot loop would not provide that control. Supporting
+unchanged DS Bot is consequently a demanding test of generic host services, not
+an early promise or a recommendation to rewrite only this plugin.
+
+Its difficult requirements are concrete: DS Bot replaces compaction methods,
+issues auxiliary model streams, synthesizes tool calls for group routing, and
+stores its own bot/memory files. A generic host needs context-policy hooks,
+attributed auxiliary model jobs, stream middleware and namespaced plugin storage.
+Synthetic tool calls still pass native dispatch checks; plugin memory can propose
+context without silently replacing the host's memory policy. Its optional
+`schedule` service can be implemented over Dolores schedules and native admission.
+These are shared API families to implement and test, not evidence that unchanged
+DS Bot already works with a different driver.
+[Context interception](https://github.com/Fei2411/DS-Bot/blob/4a7b55069ad300eae8be42a74f31bc170b40ead7/ds-bot/src/host/parts.js#L280),
+[auxiliary model work](https://github.com/Fei2411/DS-Bot/blob/4a7b55069ad300eae8be42a74f31bc170b40ead7/ds-bot/src/host/memory.js#L1242),
+[group stream middleware](https://github.com/Fei2411/DS-Bot/blob/4a7b55069ad300eae8be42a74f31bc170b40ead7/ds-bot/src/host/groups.js#L987),
+[scheduling service](https://github.com/Fei2411/DS-Bot/blob/4a7b55069ad300eae8be42a74f31bc170b40ead7/ds-bot/src/host/schedules.js#L71)
 
 ## Verified history and runtime entry points
 
@@ -196,6 +254,10 @@ shared runtime is too coarse for Stop when IM and other sessions remain active.
 [SDK contract and limitation](https://github.com/deepseek-ai/deepseek-harness/blob/f3803c96974ad4a94195fb97e5c637e9c2a3afe3/packages/sdk/server/README.md),
 [request map](https://github.com/deepseek-ai/deepseek-harness/blob/f3803c96974ad4a94195fb97e5c637e9c2a3afe3/packages/sdk/protocol/src/types.ts#L167),
 [agent cancellation](https://github.com/deepseek-ai/deepseek-harness/blob/f3803c96974ad4a94195fb97e5c637e9c2a3afe3/packages/core/agent/src/runtime-types.ts#L205)
+
+These SDK findings describe the alternative foreign-engine route. The native
+compatibility host must implement cancellation through Dolores's own run owner;
+it should not start the DSH agent loop merely to obtain SDK controls.
 
 DSH uses Cordis service/plugin lifetimes and React client slots. Its source
 runtime declares Node >=24.9.0; a packaged CLI runtime is also documented for
@@ -270,38 +332,111 @@ their normalized projection alongside the existing native history model.
 
 ```mermaid
 flowchart TB
-    UI[Dolores Flutter desktop] --> History[Unified history and import archive]
-    UI --> Host[Rust host: ownership, events and controls]
-    Host --> Native[Dolores engine]
-    Native --> Skills[Managed portable skills and MCP]
-    Native --> GenUI[GenUI action and artifact adapter]
-    GenUI --> Web
-    Host --> DSH[Versioned DSH runtime process]
-    DSH --> Plugins[DSH plugins and services]
-    UI --> Web[WebView for DSH UI contributions]
-    Web --> DSH
-    Host -. optional later .-> Codex[Codex App Server]
+    UI[Dolores Flutter desktop] --> Host[Dolores conversation host]
+    IM[IM channels] <--> Plugins[Installed DSH plugins]
+    Plugins <--> Compat[JavaScript and Cordis compatibility host]
+    Compat <--> Services[DSH service adapters]
+    Services <--> Host
+    Host --> Native[Native turn lifecycle and tools]
+    Host <--> State[History, memory and learning]
+    Initiative[Dolores scheduling and companionship] --> Host
+    Host --> Outbox[Durable delivery outbox]
+    Outbox --> Services
+    UI --> Web[Embedded plugin web surfaces]
+    Web <--> Compat
 ```
 
-Keep Flutter and Rust. Introduce a whole-engine boundary above `ToolPlugin`:
-conceptually `HarnessBackend` with capabilities, create/open session, start turn,
-event stream, respond to a pending request, interrupt, history access and close.
-It must express unsupported operations instead of assuming every backend has
-identical controls. A DSH runtime is not a single tool call wrapped around a
-second invisible agent loop.
+Keep Flutter and Rust. Extract a channel-neutral conversation application service
+from the existing host turn lifecycle. Desktop, IM, scheduled work and plugin
+requests enter that service with explicit source identity and authority. They
+share durable conversation state and the appropriate memory scope. Plugin-owned
+configuration/state may remain in its own namespace, but cannot become a second
+authoritative conversation or memory system without an explicit host contract.
 
-Each chat has one execution backend at a time. Changing engines creates a linked
-branch with a migration receipt; do not swap the agent midway through a turn.
-Rust routes native approval/request events to the UI and records their outcomes.
-Foreign-runtime policy remains explicitly identified: a bridge cannot promise
-Dolores's file/approval enforcement for arbitrary plugin code that bypasses it.
+The existing `Command::Start` boundary reserves a run and performs native setup,
+execution, durable save, cleanup and post-turn learning. Scheduling already
+dispatches through it. Calling `dolores_core::run_agent` directly from an IM bridge
+would bypass important surrounding behavior. Existing companionship is a separate
+bounded host path with in-app/foreground presence assumptions; channel-aware
+initiative needs an explicit policy and delivery extension.
+[Native host](../../crates/dolores-flutter-bridge/src/lib.rs),
+[scheduled dispatch](../../crates/dolores-flutter-bridge/src/scheduling.rs),
+[automatic memory](../../crates/dolores-flutter-bridge/src/automatic_memory.rs),
+[companionship](../design/companionship.md)
 
-The DSH host should use a versioned runtime and a Dolores-owned profile, plugin
-directory and data directory. Native DSH session logs remain its runtime's
-authoritative state; Dolores stores identifiers, cursors and display/search
-projections. Avoid two independent writers to a live session. A full local
-runtime copy or embedded distribution needs dependency/license review; a process
-using an installed compatible runtime can be an earlier development route.
+### Generic compatibility rather than a collection of ports
+
+Use actual JavaScript module execution, Cordis dependency injection, plugin
+configuration and disposal machinery. Supply versioned DSH-facing services backed
+by Dolores. A new plugin using already implemented services should install without
+new Dolores code. A new service requirement should produce a precise unsupported
+capability report and, when adopted, one generic adapter useful to other plugins.
+
+DSH exposes an explicit `AgentFactory` in its agent service so consumers need not
+depend on the stock agent-loop package. `AgentRegistry.setFactory` registers one
+factory and rejects a second. A Dolores-backed factory is therefore a concrete
+generic integration seam: it must implement creation/resume, inbox, streaming,
+cancel/idle, ownership and teardown behavior while routing admitted work through
+the native coordinator. Reusing the plugin host need not start the stock loop.
+[Factory contract](https://github.com/deepseek-ai/deepseek-harness/blob/f3803c96974ad4a94195fb97e5c637e9c2a3afe3/packages/core/agent/src/index.ts#L169),
+[registration](https://github.com/deepseek-ai/deepseek-harness/blob/f3803c96974ad4a94195fb97e5c637e9c2a3afe3/packages/core/agent/src/index.ts#L372)
+
+A thin asynchronous proxy cannot replace the whole host. Synchronous session and
+agent operations, event ordering and immediately updated projections are part of
+the behavior plugins observe. `Session.append` accepts and publishes an event
+synchronously while persistence completes through flush barriers; observer
+failure cannot roll that accepted append back. Keep original JS objects,
+registries, reducers and event dispatch where possible. Cross to Rust at deliberate
+asynchronous execution/persistence boundaries and retain one accepted event
+sequence. Do not confuse synchronous acceptance with durable acknowledgement to
+an external channel.
+[Agent runtime APIs](https://github.com/deepseek-ai/deepseek-harness/blob/f3803c96974ad4a94195fb97e5c637e9c2a3afe3/packages/core/agent/src/runtime-types.ts#L190),
+[append semantics](https://github.com/deepseek-ai/deepseek-harness/blob/f3803c96974ad4a94195fb97e5c637e9c2a3afe3/packages/core/session/src/index.ts#L764),
+[projections](https://github.com/deepseek-ai/deepseek-harness/blob/f3803c96974ad4a94195fb97e5c637e9c2a3afe3/packages/session/session-projection/README.md#L32)
+
+Cordis distinguishes synchronous, ordered, concurrent and waterfall hook modes.
+Emitting a similar-looking notification after a native operation has finished is
+not equivalent to running a hook that can alter or reject that operation. The
+official tool and model registries offer useful routing seams, but preserving
+their behavior requires conformance tests, including failure and reentrancy.
+[Event modes](https://github.com/deepseek-ai/deepseek-harness/blob/f3803c96974ad4a94195fb97e5c637e9c2a3afe3/docs/cordis-api/events.md#L193),
+[tool guard](https://github.com/deepseek-ai/deepseek-harness/blob/f3803c96974ad4a94195fb97e5c637e9c2a3afe3/packages/core/tools/src/index.ts#L369),
+[model service](https://github.com/deepseek-ai/deepseek-harness/blob/f3803c96974ad4a94195fb97e5c637e9c2a3afe3/packages/llm/llm/README.md#L28)
+
+| API family | Compatibility behavior | Dolores ownership |
+| --- | --- | --- |
+| Plugins, configuration and lifecycle | Original entrypoints, dependencies, activation and disposal | Installation identity, version and service lifetime |
+| Tools and contextual contributions | Original schemas, registration and supported hooks | Validation, context assembly, approvals, budgets and dispatch |
+| Sessions, agents and events | DSH-facing identities, inbox operations, notifications and projections | Canonical events, turn admission, cancellation and durable completion |
+| Model and workflow services | Explicit model requests, child tasks and handoffs where supported | Account/model access, usage accounting, context policy and run ancestry |
+| Memory and scheduled work | Compatible operations or explicit unsupported status | Native scopes, provenance, learning policy and initiative admission |
+| Channels and delivery | Incoming events, account capabilities and checked outgoing operations | Verified user/chat mapping, deduplication, saved intent and delivery recovery |
+| Client slots and rendering | Supported React/web host contracts | Dolores navigation and authenticated bridge; embedded UI does not own turns |
+
+Full control means host authority and continuity, not that extensions are forbidden
+from contributing context or workflows. An extension may propose or carry out an
+admitted workflow through the host interfaces. Unrestricted replacement of the
+owning loop, direct provider calls outside accounting, or independent automatic
+turn replay is not equivalent to native support. A plugin that requires behavior
+in conflict with those invariants must remain unsupported or run in a separately
+disclosed foreign-engine mode. Do not silently weaken the invariants to label it
+compatible.
+
+Compatibility must be stated by supported DSH versions and API families, with
+real plugin fixtures. Dependency declarations help inspection but cannot reveal
+every dynamic access in arbitrary JS. Detect missing services at activation and
+unsupported operations at runtime; preserve errors and partial results. Plugins
+using private internals, native dependencies or assumptions outside the declared
+surface need separate qualification. No source survey supports a percentage of
+the whole ecosystem working unchanged.
+
+Build differential contract fixtures against a pinned upstream host and the
+Dolores compatibility host: compare registration/disposal, synchronous visible
+state, hook ordering, tool/model events, flush failures, cancellation and restart.
+Use deterministic providers and synthetic histories. Keep shared upstream
+components close to their versions, test upgrades deliberately, and qualify new
+plugins through the same capability inventory. A successful test of one plugin
+is evidence for its tested paths, not proof of an entire API family.
 
 ### Plugin lifetimes and rendering
 
@@ -319,10 +454,26 @@ state. A local log alone cannot guarantee exactly-once effects at a remote servi
 
 For web UI contributions, reuse a supported web host/renderer in a Windows
 WebView2 surface. GenUI's explicit embed API supports a small native adapter;
-DS Bot initially warrants its original web surface. Loading JavaScript in a Node process does not render a browser
-component, and a WebView alone does not implement the DSH client services that
-component imports. Keep the initial integration close to the real DSH client
-contract; inspect its actual requirements before attempting a small emulation.
+more complex plugin panels can use supported client slots over the same native
+host. Loading JavaScript in a Node process does not render a browser component,
+and a WebView alone does not implement the DSH client services it imports. A
+moderate UI-reuse approach can still preserve full native conversation ownership.
+
+Desktop and verified private IM identities can share relevant memories while
+retaining channel/conversation boundaries. Group destinations need their own
+sharing scope. Incoming events must be durably stored before acknowledgement;
+native replies must be committed before delivery. Failed sends retry delivery,
+not the model turn. Proactive messages originate from Dolores's own scheduler or
+companionship policy, including user-selected destination, frequency and quiet
+periods. A connector transports the decision; it does not decide independently
+when Dolores should contact someone.
+
+Learning here means retained memories, preferences, skills and evaluated behavior
+changes through native mechanisms, not automatic model-weight training or a
+guarantee of improvement. IM events must reach the same relevant post-turn
+learning path as desktop events. Always-available IM also needs an active local
+host or a separately designed background/remote deployment; a messaging account
+alone cannot execute Dolores while its host is stopped.
 
 ### Package management
 
@@ -348,35 +499,38 @@ that expect Node packages, native dependencies or the browser DOM.
 ## Recommended sequence and decision gates
 
 These are proposed batches, not elapsed-time estimates or changes to the current
-roadmap. The work is a bounded integration program; universal arbitrary-plugin
-emulation would instead become a continuing platform-compatibility commitment.
+roadmap. A useful first subset can be bounded, while future ecosystem support is
+a continuing platform-compatibility commitment. The examples are conformance
+cases for shared interfaces, not an allowlist defining the final product.
 
 | Order | Deliverable | Evidence required to proceed |
 | --- | --- | --- |
-| 1 | Superpowers bundle installation and management | Install a pinned source, resolve namespaced skills/resources, exercise a simple workflow, update/rollback, disable/remove without affecting another bundle; distinguish fixture mechanics from model behavior |
-| 2 | Source-preserving conversation archive | Import DSH ZIP and Codex paginated fixtures; preserve branches, unknown records and attachments; repeated import is idempotent; continue as a new Dolores branch without replay |
-| 3 | GenUI native rendering integration | Real Flutter/WebView rendering of saved UI; one action goes to the correct chat; reopen preserves state; malformed/stale artifacts have a usable fallback |
-| 4 | Managed DSH runtime and control bridge | Pin a jointly compatible version set; initialize, stream, questions/approvals, queued input, per-chat Stop, crash and restart; one runtime owns each foreign session |
-| 5 | dsh-im plus ds-bot inside that runtime | Simulated inbound route -> bot/group -> captured reply, deduplication and reconnect; two-bot handoff, persistent team state, channel disable, Stop and app Quit; later an explicitly authorized real-channel check |
+| 1 | Channel-neutral native conversation host | Desktop and synthetic IM enter the same turn lifecycle; shared scoped memory, durable replies, Stop, learning and outbox recovery remain native |
+| 2 | Versioned JS/Cordis host and first generic service families | Load unchanged packages with tools/context/lifecycle needs; validate ordering, cancellation, missing services and dependency removal with several independent plugins |
+| 3 | dsh-im external-consumer proof plus native initiative | Feishu/Lark text fixture reaches native memory and reply; durable acceptance, duplicate events, consumer loss, startup and delivery recovery; later explicit real-channel validation |
+| 4 | Sessions, projections, workflows and client services | Broaden unchanged-plugin coverage; use DS Bot as a demanding test of admitted child turns, groups, state, memory, restart and UI, without independent DSH-loop execution |
+| Parallel | Superpowers bundle management, history import and GenUI | Pin bundle updates/resources; retain foreign archive evidence without replay; render and interact with GenUI through native chat ownership |
 
-For batch 1, reuse existing single-skill resource/version machinery behind a
+For Superpowers, reuse existing single-skill resource/version machinery behind a
 new bundle owner; do not squeeze a whole repository into the current one-skill ZIP
 contract or raise limits without measuring the selected package. The existing
 skill selection limit and capability inventory also need checking against the
 actual Superpowers workflow. Preserve upstream skill content and supply a
 separate versioned Dolores adaptation where names or tool semantics differ.
 
-For batch 4, prefer upstream DSH components plus a small maintained driver over
-a permanent DSH fork. Its current SDK is a starting point, not a complete control
-API. Use capability/version negotiation, conformance fixtures and deliberate
-updates. Test this exact IM/Bot/GenUI combination; independently selecting the
-newest version of each does not establish that they work together.
+Prefer reusable upstream DSH infrastructure and explicit service replacements
+over plugin-specific forks. Use capability/version negotiation, conformance
+fixtures and deliberate updates. Test both the representative plugin combination
+and unrelated plugins that consume the same API families. That is the evidence
+that the layer is reusable. Independently selecting the newest version of every
+package does not establish interoperability.
 
 Do not start by rewriting Dolores in Electron, recompiling arbitrary plugins to
-Wasm, emulating every DSH service, or promising lossless bidirectional session
-resume. None is necessary for these concrete targets. Retaining native Rust and
-Flutter while adding package management, a richer history model, a web surface
-and an optional foreign runtime is the recommended structural change.
+Wasm, or promising lossless bidirectional session resume. Retain native Rust and
+Flutter while adding a channel-neutral conversation host, a richer event/state
+contract, package management, and a versioned DSH-compatible JS/web extension
+environment. Implement service coverage progressively without redefining the
+goal as only the first few plugins.
 
 ## Validation and delivery boundary
 
