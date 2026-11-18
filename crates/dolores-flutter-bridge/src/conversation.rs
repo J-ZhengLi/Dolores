@@ -638,6 +638,22 @@ impl Engine {
         if let Some(reader) = &skill_resources {
             tools.push(reader.clone());
         }
+        if scheduled.is_none() && desktop_capture.is_none() {
+            if let Some(profile) = self.workspace_directory.as_ref().and_then(|p| p.parent()) {
+                let mut roots = vec![dolores_core::skill_packages::GLOBAL_ROOT.to_owned()];
+                if let Some(root) = self.store.workspace(session.as_deref().unwrap())?.root {
+                    roots.push(root);
+                }
+                if let Some(reader) = plugin_bundles::resources::Reader::admit(
+                    profile,
+                    self.store.clone(),
+                    &run_id,
+                    &roots,
+                )? {
+                    tools.push(reader);
+                }
+            }
+        }
         if planning_state.planning {
             tools.retain(|t| dolores_core::planning::inspection_tool(&t.spec().name));
         }
@@ -1391,6 +1407,14 @@ pub(super) async fn execute(
         context
     };
     let mut context = dolores_core::prepare_instruction_context(context, guidance.as_ref())?;
+    if tools
+        .iter()
+        .any(|tool| tool.spec().name == "read_plugin_skill")
+    {
+        context[0]
+            .content
+            .push_str(plugin_bundles::resources::GUIDANCE);
+    }
     if let Some(snapshot) = &compatibility {
         snapshot.context(&mut context);
     }

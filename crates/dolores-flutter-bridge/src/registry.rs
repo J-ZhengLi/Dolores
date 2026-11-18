@@ -25,6 +25,7 @@ impl ToolProposalHook for ValidateProposal {
                             | "computer"
                             | "inspect_harness"
                             | "read_task_history"
+                            | "read_plugin_skill"
                             | "harness_repair"
                             | "test_harness_repair"
                             | "build_harness_repair"
@@ -161,6 +162,16 @@ impl Engine {
                 .is_some(),
             vec!["verified-selected-package-read".into()],
             vec!["read_skill_resource".into()],
+        )?;
+        add(
+            "skills/plugin-bundles",
+            true,
+            self.workspace_directory
+                .as_ref()
+                .and_then(|p| p.parent())
+                .is_some(),
+            vec!["run-pinned-bundle-skills".into()],
+            vec!["read_plugin_skill".into()],
         )?;
         add(
             "learning/preferences",

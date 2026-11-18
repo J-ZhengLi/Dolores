@@ -38,6 +38,16 @@ stale composer selections.
 - Setup terminal and fixture update/removal qualification: implemented. Installed
   third-party setup commands and live-model integration remain unqualified.
 
+Managed portable plugin bundles are separate HC02 work in progress in
+[Settings → Plugins](project-skills.md#ecosystem-bundles--hc02-in-progress).
+Root `plugin.json` owns portable identity, root `skills/` and `mcp.json`. An inline
+`extensions.com.openai` object replaces the entire legacy OpenAI overlay; when
+absent, `.codex-plugin/plugin.json` supplies the fallback settings. Manifest paths
+resolve from the package root. Explicit empty hooks replace default discovery.
+Installed hook/MCP/app declarations remain visible component requirements;
+installing or enabling bundled skills does not start those integrations or import
+Codex credentials. The existing configured setup adapters below remain separate.
+
 The supported public contracts are
 [MCP configuration](https://learn.chatgpt.com/docs/extend/mcp),
 [instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md)

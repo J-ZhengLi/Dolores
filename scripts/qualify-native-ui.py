@@ -41,11 +41,13 @@ def main():
         'history-search': ('test/native_history_search_ui_test.dart', 'history-search-receipt.json'),
         'attention': ('test/native_attention_ui_test.dart', 'attention-receipt.json'),
         'skill-packages': ('test/native_skill_packages_ui_test.dart', 'skill-packages-receipt.json'),
+        'plugin-bundles': ('test/native_plugin_bundles_ui_test.dart', 'plugin-bundles-receipt.json'),
         'mcp-remote': ('test/native_mcp_remote_ui_test.dart', 'mcp-remote-receipt.json'),
         'hooks': ('test/native_hooks_ui_test.dart', 'hooks-receipt.json'),
         'subagents': ('test/native_subagents_ui_test.dart', 'subagents-receipt.json'),
     }
     parser.add_argument('--case', action='append', choices=cases, help='Run selected journeys; default: all.')
+    parser.add_argument('--plugin-corpus', type=Path, help='Explicit public plugin corpus directory for plugin-bundles; no downloads.')
     args = parser.parse_args()
     if os.name != 'nt':
         parser.error('This qualification currently needs the Windows native bundle.')
@@ -62,6 +64,16 @@ def main():
                DOLORES_AUDIT_LIBRARY=str(desktop.executable().parent / 'dolores_flutter_bridge.dll'),
                FLUTTER_SUPPRESS_ANALYTICS='true', DART_SUPPRESS_ANALYTICS='true')
     selected = list(dict.fromkeys(args.case or cases))
+    if 'plugin-bundles' in selected:
+        if args.plugin_corpus is None:
+            if args.case:
+                parser.error('plugin-bundles needs --plugin-corpus containing the pinned public superpowers.zip.')
+            selected.remove('plugin-bundles')
+        else:
+            corpus=args.plugin_corpus.resolve()
+            if not (corpus / 'superpowers.zip').is_file():
+                parser.error('The selected public plugin corpus has no superpowers.zip.')
+            env['DOLORES_PLUGIN_CORPUS']=str(corpus)
     if 'skill-packages' in selected:
         for version in range(1, 7):
             with zipfile.ZipFile(base / f'review-v{version}.zip', 'w', zipfile.ZIP_DEFLATED) as archive:

@@ -14,7 +14,7 @@ const ARCHIVE: &str = "source.zip";
 fn io_error(_: impl std::fmt::Display) -> String {
     "Package files are unavailable or changed. Retained data was preserved; inspect Packages and retry explicitly.".into()
 }
-fn strict(parent: &Dir, name: &str, create: bool) -> Result<Dir, String> {
+pub(crate) fn strict(parent: &Dir, name: &str, create: bool) -> Result<Dir, String> {
     if create {
         match parent.create_dir(name) {
             Ok(()) => {}
@@ -43,7 +43,7 @@ fn parent(root: &Dir, path: &str, create: bool) -> Result<(Dir, String), String>
     }
     Ok((current, leaf))
 }
-fn read(root: &Dir, path: &str, limit: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn read(root: &Dir, path: &str, limit: usize) -> Result<Vec<u8>, String> {
     let (dir, name) = parent(root, path, false)?;
     let m = dir.symlink_metadata(&name).map_err(io_error)?;
     if !m.is_file()
@@ -65,7 +65,7 @@ fn read(root: &Dir, path: &str, limit: usize) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
-fn write_new(root: &Dir, path: &str, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_new(root: &Dir, path: &str, bytes: &[u8]) -> Result<(), String> {
     let (dir, name) = parent(root, path, true)?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);

@@ -387,6 +387,7 @@ mod context_recovery_tests;
 pub mod goal;
 pub mod history_search;
 pub mod planning;
+pub mod plugin_bundles;
 pub mod prompt_branches;
 pub mod review_findings;
 pub mod scheduling;
@@ -396,6 +397,35 @@ pub mod skill_packages;
 mod task_segment_tests;
 mod task_segments;
 pub trait SessionStore: Send + Sync {
+    fn plugin_installations(&self, _: &str) -> Result<Vec<plugin_bundles::Installation>, String> {
+        Ok(vec![])
+    }
+    fn save_plugin_installation(
+        &self,
+        _: &plugin_bundles::Installation,
+        _: Option<u32>,
+    ) -> Result<(), String> {
+        Err("Plugin installations are unavailable in this store.".into())
+    }
+    fn remove_plugin_installation(&self, _: &str, _: u32) -> Result<(), String> {
+        Err("Plugin installations are unavailable in this store.".into())
+    }
+    fn pin_plugin_bundles(
+        &self,
+        _: &str,
+        _: &[String],
+    ) -> Result<Vec<plugin_bundles::Binding>, String> {
+        Ok(vec![])
+    }
+    fn release_plugin_bundles(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn recover_plugin_bundle_pins(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn plugin_bundle_referenced(&self, _: &str, _: bool) -> Result<bool, String> {
+        Err("Plugin reference tracking is unavailable in this store.".into())
+    }
     /// Called once by the exclusive application owner, never on a transport reconnect.
     fn recover_conversations(&self) -> Result<u64, String> {
         Ok(0)

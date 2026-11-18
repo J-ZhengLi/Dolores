@@ -63,6 +63,7 @@ pub fn inspection_tool(name: &str) -> bool {
             | "list_folder"
             | "search_text"
             | "read_skill_resource"
+            | "read_plugin_skill"
             | "request_user_input"
     )
 }

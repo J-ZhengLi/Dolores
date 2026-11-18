@@ -3,6 +3,7 @@ import 'app_dropdown.dart';
 import 'learning.dart';
 import 'tools_home.dart';
 import 'codex_compatibility.dart';
+import 'plugin_bundles.dart';
 
 import 'package:flutter/material.dart';
 
@@ -48,6 +49,7 @@ enum SettingsCategory {
   desktop,
   tools,
   skills,
+  plugins,
   skillTesting,
   skillLearning,
   mods,
@@ -259,6 +261,12 @@ class _SettingsWindowState extends State<SettingsWindow> {
       'global project import create draft',
     ),
     (
+      'Plugins',
+      SettingsCategory.plugins,
+      ModelsPage.connection,
+      'codex deepseek dsh bundles skills install update rollback',
+    ),
+    (
       'Skill testing',
       SettingsCategory.skillTesting,
       ModelsPage.connection,
@@ -384,6 +392,11 @@ class _SettingsWindowState extends State<SettingsWindow> {
       Padding(padding: const EdgeInsets.all(24), child: Text(message));
   Widget editor() => switch (selected) {
     SettingsCategory.codexSetup => CodexCompatibility(chat: widget.chat),
+    SettingsCategory.plugins => PluginBundles(
+      bridge: widget.chat.bridge,
+      session: widget.chat.session ?? '',
+      hasProject: widget.chat.workspaceRoot != null,
+    ),
     SettingsCategory.background => AppearanceSettings(chat: widget.chat),
     SettingsCategory.companionship => CompanionshipSettings(chat: widget.chat),
     SettingsCategory.experimental => ExperimentalSettings(chat: widget.chat),

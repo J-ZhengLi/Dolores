@@ -1534,6 +1534,7 @@ pub async fn run_agent_with_shared_budget(
                                         | "computer"
                                         | "inspect_harness"
                                         | "read_skill_resource"
+                                        | "read_plugin_skill"
                                         | "harness_repair"
                                         | "test_harness_repair"
                                         | "build_harness_repair"
@@ -1622,7 +1623,7 @@ pub async fn run_agent_with_shared_budget(
                         match plugin.invoke(&request, cancel.clone()).await {
                             Ok(content) => (
                                 request.target,
-                                if matches!(request.name.as_str(), "read_text_file" | "read_skill_resource") {
+                                if matches!(request.name.as_str(), "read_text_file" | "read_skill_resource" | "read_plugin_skill") {
                                     "read"
                                 } else if request.name == "edit_text_file" {
                                     "edited"
@@ -1658,7 +1659,7 @@ pub async fn run_agent_with_shared_budget(
                                     format!("{error} Inspect child context, Run history and Changes before continuing; completed file changes remain. One batch per parent run; shared parent and cumulative child allowances never reset on follow-up.")
                                 } else if request.name == "request_user_input" {
                                     "Question could not complete. Ask a fresh question if clarification is still needed; saved progress remains.".into()
-                                } else if matches!(request.name.as_str(), "harness_repair" | "test_harness_repair" | "build_harness_repair" | "desktop_control" | "computer" | "read_skill_resource" | "read_task_history" | "read_scoped_instructions") || error.starts_with("Applicable guidance needs loading.") {
+                                } else if matches!(request.name.as_str(), "harness_repair" | "test_harness_repair" | "build_harness_repair" | "desktop_control" | "computer" | "read_skill_resource" | "read_plugin_skill" | "read_task_history" | "read_scoped_instructions") || error.starts_with("Applicable guidance needs loading.") {
                                     error
                                 } else if request.name == "inspect_desktop_capture" {
                                     "Selected screenshot is missing or changed. Open Settings → Computer use, capture again and explicitly share it. Nothing was retried.".into()

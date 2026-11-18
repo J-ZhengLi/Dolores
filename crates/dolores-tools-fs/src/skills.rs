@@ -124,6 +124,16 @@ struct Metadata {
     allowed_tools: Option<String>,
 }
 pub fn parse_skill_document(name: &str, text: String) -> Result<SkillDocument, String> {
+    parse_document(Some(name), text)
+}
+
+/// Ecosystem bundles retain the declared identity independently of its directory.
+/// The caller must reject duplicate names within the selected bundle namespace.
+pub fn parse_bundled_skill_document(text: String) -> Result<SkillDocument, String> {
+    parse_document(None, text)
+}
+
+fn parse_document(expected: Option<&str>, text: String) -> Result<SkillDocument, String> {
     let mut lines = text.lines();
     if lines.next() != Some("---") {
         return Err("SKILL.md needs YAML frontmatter with name and description.".into());
@@ -142,7 +152,7 @@ pub fn parse_skill_document(name: &str, text: String) -> Result<SkillDocument, S
     }
     let data: Metadata = serde_yaml_ng::from_str(&header.join("\n"))
         .map_err(|_| "SKILL.md metadata is invalid. Use YAML name and description strings.")?;
-    if data.name != name
+    if expected.is_some_and(|name| data.name != name)
         || data
             .compatibility
             .as_ref()

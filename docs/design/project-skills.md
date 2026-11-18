@@ -1,5 +1,44 @@
 # Project and global skills
 
+## Ecosystem bundles — HC02 in progress
+
+Settings → Plugins manages a bundle separately from ordinary source skills and
+the single-skill ZIP format below. Inspect a selected folder/archive, a public
+GitHub commit with its archive digest, or an exact package-version archive URL.
+Inspection retains original files, reads metadata and starts no package code.
+Install and Enable are separate actions. An update adds a retained version;
+selecting it changes future runs. Per-skill controls retain upstream text and
+resource paths. Installation metadata is not workflow qualification.
+
+Human desktop/channel turns through the native conversation host pin enabled
+bundles and their per-skill choices. The read-only `read_plugin_skill` tool lists
+their catalogue, loads `namespace:skill` and pages verified relative resources,
+including sibling skills. Declared names may differ from folder names. Ordinary
+file discovery retains its directory-name rule. A separate Dolores capability
+mapping accompanies loaded skills; upstream files are never rewritten and
+Markdown command substitution remains inert. Scripts, commands, external tools
+and subagents retain their own advertised availability and native permission rules.
+Children inherit the parent's pinned bundle set without gaining new file scope.
+Compaction retains the same tool owner. Scheduled/computer-use activation is not
+included in this bundle slice.
+
+Global/project namespace collisions require an explicit disable rather than
+silently shadowing one installation. Active runs retain their admitted version
+after updates, disables or installation removal. Interrupted-run pin recovery
+releases references without replaying work. Changed resources refuse reads and
+are preserved on removal. A failed catalogue save retains verified content and
+the reviewed installation for retry. Recovery details list retained staging;
+removal rechecks the reviewed inventory and refuses changed/redirected paths.
+
+Bundle storage allows 32 MiB archives, 64 MiB expanded, 16 MiB per file, 4096
+files/directories and 256 skills; each scope retains 32 installations and each
+installation 16 versions. These allocations are distinct from selected ordinary
+skill and model context limits. Executable DSH services, package builds and
+broader workflow support remain subject to the
+[HC02 acceptance gates](../plans/harness-compatibility/hc02.md) and dependent batches.
+
+## Ordinary source skills
+
 Valid source skills are available directly, without an upfront review or
 activation step. Project collections live at the saved working folder's
 `.agents/skills/<name>/SKILL.md`; global collections live at

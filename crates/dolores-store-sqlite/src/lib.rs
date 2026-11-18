@@ -37,7 +37,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const SCHEMA_VERSION: i64 = 53;
+pub const SCHEMA_VERSION: i64 = 54;
 pub struct SqliteStore {
     connection: Mutex<Connection>,
 }
@@ -63,6 +63,7 @@ mod lifecycle_hooks;
 #[cfg(test)]
 mod message_timestamp_tests;
 mod mods;
+mod plugin_bundles;
 mod prompt_branches;
 mod review_findings;
 #[cfg(test)]
@@ -330,6 +331,9 @@ impl SqliteStore {
         if version < 53 {
             conversation::migrate(&connection)?;
         }
+        if version < 54 {
+            plugin_bundles::migrate(&connection)?;
+        }
         Ok(Self {
             connection: Mutex::new(connection),
         })
@@ -340,6 +344,38 @@ impl SqliteStore {
 }
 
 impl SessionStore for SqliteStore {
+    fn plugin_installations(
+        &self,
+        root: &str,
+    ) -> Result<Vec<dolores_core::plugin_bundles::Installation>, String> {
+        self.read_plugin_installations(root)
+    }
+    fn save_plugin_installation(
+        &self,
+        value: &dolores_core::plugin_bundles::Installation,
+        expected: Option<u32>,
+    ) -> Result<(), String> {
+        self.put_plugin_installation(value, expected)
+    }
+    fn remove_plugin_installation(&self, id: &str, expected: u32) -> Result<(), String> {
+        self.forget_plugin_installation(id, expected)
+    }
+    fn pin_plugin_bundles(
+        &self,
+        owner: &str,
+        roots: &[String],
+    ) -> Result<Vec<dolores_core::plugin_bundles::Binding>, String> {
+        self.claim_plugin_bundles(owner, roots)
+    }
+    fn release_plugin_bundles(&self, owner: &str) -> Result<(), String> {
+        self.finish_plugin_bundles(owner)
+    }
+    fn recover_plugin_bundle_pins(&self) -> Result<(), String> {
+        self.clear_plugin_bundle_pins()
+    }
+    fn plugin_bundle_referenced(&self, digest: &str, archive: bool) -> Result<bool, String> {
+        self.plugin_referenced(digest, archive)
+    }
     fn recover_conversations(&self) -> Result<u64, String> {
         self.recover_conversation_owner()
     }

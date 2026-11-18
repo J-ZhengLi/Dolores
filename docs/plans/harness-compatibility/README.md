@@ -9,11 +9,14 @@ invariants. [Research](../../research/2026-10-29-harness-history-plugin-compatib
 owns upstream evidence. The named plugins are representative tests for reusable
 API families; support must not become an allowlist of plugin-specific ports.
 
+When resuming the partial HC02 checkpoint on another computer, read the
+[continuation guide](continuation.md) for remaining gates and reproducible fixtures.
+
 | Batch | Outcome | Dependencies | Status | Commit |
 | --- | --- | --- | --- | --- |
 | [HC00](hc00.md) | Frozen contracts and executable feasibility probes | None | Complete; production integration is separate | `6298eb2` |
-| [HC01](hc01.md) | Channel-neutral native conversation lifecycle | HC00 | Complete; real channel/delivery qualification remains separate | — |
-| [HC02](hc02.md) | Plugin bundles and portable Codex skills | HC00 | Planned | — |
+| [HC01](hc01.md) | Channel-neutral native conversation lifecycle | HC00 | Complete; real channel/delivery qualification remains separate | `a6fa3e6` |
+| [HC02](hc02.md) | Plugin bundles and portable Codex skills | HC00 | In progress | — |
 | [HC03](hc03.md) | DSH host, native AgentFactory and core service APIs | HC01, HC02 | Planned | — |
 | [HC04](hc04.md) | Source-preserving history import and native continuation | HC01 | Planned | — |
 | [HC05](hc05.md) | IM delivery, shared learning and native companionship | HC03 | Planned | — |

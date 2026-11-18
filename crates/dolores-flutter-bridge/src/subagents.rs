@@ -395,6 +395,19 @@ impl DelegateTasks {
                 ),
             }));
         }
+        for resource in rt
+            .tools
+            .iter()
+            .filter(|tool| tool.spec().name == "read_plugin_skill")
+        {
+            plugins.push(Arc::new(ChildResource {
+                inner: resource.clone(),
+                child: format!(
+                    "{id}.{}",
+                    control.followups.load(std::sync::atomic::Ordering::SeqCst)
+                ),
+            }));
+        }
         let budget = TaskBudget {
             model_calls: Some(rt.budget.model_limit().min(32)),
             tool_calls: Some(rt.budget.tool_limit().min(64)),

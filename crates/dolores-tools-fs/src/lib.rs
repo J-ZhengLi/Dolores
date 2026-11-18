@@ -20,8 +20,8 @@ mod ranged;
 mod ranged_tests;
 mod skills;
 pub use skills::{
-    global_skill_catalog, global_skills_target, parse_skill_document, project_skill_catalog,
-    read_global_skill, read_project_skill, SkillCatalog,
+    global_skill_catalog, global_skills_target, parse_bundled_skill_document, parse_skill_document,
+    project_skill_catalog, read_global_skill, read_project_skill, SkillCatalog,
 };
 #[cfg(test)]
 mod journal_tests;

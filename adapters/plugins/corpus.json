@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "captured": "2026-10-30",
+  "qualification": "Inert package inspection only. Native workflows, scripts, subagents and executable services require separate HC02-HC07 qualification.",
+  "packages": [
+    {
+      "file": "superpowers.zip",
+      "ecosystem": "codex",
+      "name": "superpowers",
+      "version": "7.0.1",
+      "license": "MIT",
+      "repository": "https://github.com/obra/superpowers",
+      "revision": "2ce8aa15d05bd57213e6f746f953aafb7ded7a8b",
+      "url": "https://codeload.github.com/obra/superpowers/zip/2ce8aa15d05bd57213e6f746f953aafb7ded7a8b",
+      "sha256": "e82e5293d5609dd5214c2f0cadd9aab6cc059800b245865a2c892b252a5beee3",
+      "contentDigest": "35ad511ad23922447f9c980fe385532ad1ed0be62ab4a3e59275314d075c2b93",
+      "files": 231,
+      "skills": 15,
+      "expandedBytes": 1534073
+    },
+    {
+      "file": "build-web-apps.zip",
+      "ecosystem": "codex",
+      "name": "build-web-apps",
+      "version": "0.1.2",
+      "license": "MIT",
+      "repository": "https://github.com/openai/plugins",
+      "revision": "0722921d5542fc593105c27bd52630babd8b8c2a",
+      "subdirectory": "plugins/build-web-apps",
+      "assembly": "Git blob-verified subtree; sorted ZIP_STORED entries, timestamp 2026-10-30T00:00:00, create_system=3, original Git file modes",
+      "sha256": "d83cf7cb30357d11a6b4bb0bfb8f69dfd08b7f7b16c91aa5c69dad25d9d1112a",
+      "contentDigest": "adb6ddfef32321695dc2f4efbb08130b8bdd2e57799232680c9191572493a3f2",
+      "files": 138,
+      "skills": 6,
+      "expandedBytes": 416605
+    },
+    {
+      "file": "dsh-im.tgz",
+      "ecosystem": "dsh",
+      "name": "@xmanrui/dsh-im",
+      "version": "5.7.0",
+      "license": "MIT",
+      "url": "https://registry.npmjs.org/@xmanrui/dsh-im/-/dsh-im-5.7.0.tgz",
+      "sha256": "8f643189c1251df6688111db746acb9946f753069c66f86f1e1bc04eb3024061",
+      "contentDigest": "080c061b76222e9e7793273a26c4b84ae9f60dc63124dbd0ccb99f08b3f8f7c8",
+      "files": 488,
+      "skills": 0,
+      "expandedBytes": 28316173
+    },
+    {
+      "file": "dsh-genui.tgz",
+      "ecosystem": "dsh",
+      "name": "@changfenhuang/dsh-genui",
+      "version": "0.15.0",
+      "license": "MIT",
+      "url": "https://registry.npmjs.org/@changfenhuang/dsh-genui/-/dsh-genui-0.15.0.tgz",
+      "sha256": "e4d09a92ba4df2c6504f0fc846f011b09a8b7d86a300ae227dc04e502945f770",
+      "contentDigest": "4744e687249ea6b882ad0ea4ee8bdf50dc6d0ceb32ac4988192e664d25860794",
+      "files": 283,
+      "skills": 0,
+      "expandedBytes": 13482545
+    },
+    {
+      "file": "ds-bot.tgz",
+      "ecosystem": "dsh",
+      "name": "ds-bot",
+      "version": "0.2.3",
+      "license": "Apache-2.0",
+      "url": "https://registry.npmjs.org/ds-bot/-/ds-bot-0.2.3.tgz",
+      "sha256": "0cd9d4fd724a87b27f1701d5d277d11cf6acbc25a5ee99d4cc16817543f5eeec",
+      "contentDigest": "2cf7deb69b18b8970f62f4bb40fef581397e8b778ea9bb5740eb80a57b07df74",
+      "files": 63,
+      "skills": 0,
+      "expandedBytes": 2127043
+    }
+  ]
+}

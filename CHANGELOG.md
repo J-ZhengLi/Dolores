@@ -5,6 +5,10 @@ published versions use SemVer and an ISO date.
 
 ## [Unreleased]
 
+### Added
+
+- Experimental Plugins settings can inspect and install Codex/DSH bundles, manage portable skills and retained versions, and preserve active-run resources. DSH execution and complete plugin workflow qualification remain in progress.
+
 ### Changed
 
 - Conversations keep assistant output visible through context maintenance and reopening. Consecutive tool executions collapse into one expandable row until the next assistant output, replacing the Earlier progress shortcut.

@@ -75,6 +75,7 @@ mod scheduling;
 mod scoped_guidance;
 #[cfg(test)]
 use dolores_core::preview_context;
+pub mod plugin_bundles;
 mod settings;
 mod side_conversations;
 mod skill_drafts;
@@ -180,6 +181,7 @@ struct Engine {
     instruction_review: Mutex<Option<instructions::PendingInstructions>>,
     skill_review: Mutex<Option<skills::SkillReview>>,
     package_review: Mutex<Option<skill_packages::Review>>,
+    plugin_management: Arc<Mutex<plugin_bundles::host::State>>,
     skill_draft_review: Arc<Mutex<Option<skill_drafts::DraftReview>>>,
     global_skills_directory: Option<PathBuf>,
     memory_review: Arc<Mutex<Option<memory_suggestions::MemoryReview>>>,
@@ -277,6 +279,13 @@ enum Command {
         #[serde(default)]
         scope: dolores_core::SkillScope,
         request: skill_packages::Request,
+    },
+    PluginBundles {
+        #[serde(default)]
+        session: String,
+        #[serde(default)]
+        scope: dolores_core::SkillScope,
+        request: plugin_bundles::host::Request,
     },
     History {
         request: history_search::Request,
@@ -1056,6 +1065,7 @@ impl Engine {
         store.recover_scheduled_occurrences()?;
         store.recover_companion()?;
         store.recover_task_inputs()?;
+        store.recover_plugin_bundle_pins()?;
         store.recover_goals()?;
         store.recover_command_sessions()?;
         store.recover_worktrees()?;
@@ -1097,6 +1107,7 @@ impl Engine {
             instruction_review: Mutex::new(None),
             skill_review: Mutex::new(None),
             package_review: Mutex::new(None),
+            plugin_management: Arc::new(Mutex::new(Default::default())),
             skill_draft_review: Arc::new(Mutex::new(None)),
             global_skills_directory: None,
             memory_review: Arc::new(Mutex::new(None)),
@@ -1222,6 +1233,7 @@ impl Engine {
             },
             Command::LifecycleHooks {session,request}=>return self.hooks_call(&session,request,&active),
             Command::SkillPackages{session,scope,request}=>return self.package_call(&session,scope,request,&active),
+            Command::PluginBundles{session,scope,request}=>return self.plugin_bundle_call(&session,scope,request),
             Command::Attention{request}=>return self.attention_call(request,&active),
             Command::History{request}=>{
                 if matches!(request,history_search::Request::Rebuild) {
@@ -1438,6 +1450,7 @@ impl Engine {
                 return Ok(Value::Null);
             }
             Command::Shutdown => {
+                self.plugin_management.lock().unwrap_or_else(|e|e.into_inner()).cancel();
                 if let Ok(setup)=self.browser_setup.lock() {setup.cancel.cancel();}
                 self.companion.stop();
                 self.memory_maintenance.stop(true);
