@@ -423,6 +423,9 @@ pub trait SessionStore: Send + Sync {
     fn recover_plugin_bundle_pins(&self) -> Result<(), String> {
         Ok(())
     }
+    fn unused_plugin_bundles(&self, _: &[String], _: bool) -> Result<Vec<String>, String> {
+        Err("Plugin reference tracking is unavailable in this store.".into())
+    }
     fn plugin_bundle_referenced(&self, _: &str, _: bool) -> Result<bool, String> {
         Err("Plugin reference tracking is unavailable in this store.".into())
     }

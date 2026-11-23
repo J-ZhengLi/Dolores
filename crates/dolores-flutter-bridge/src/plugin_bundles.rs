@@ -2,6 +2,7 @@
 pub mod acquisition;
 pub mod cache;
 pub(crate) mod host;
+mod build;
 mod manifests;
 pub(crate) mod resources;
 mod tree;

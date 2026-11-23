@@ -36,6 +36,10 @@ class _PluginBundlesState extends State<PluginBundles> {
   String? error, notice, job;
   bool busy = false, importing = false;
   Map? catalog, selected, review, progress, updating;
+  bool building = false, reviewingRecovery = false;
+  int recoveryLimit = 12;
+  Map? get buildPlan => review?['buildPlan'] as Map?;
+  bool get needsBuild => buildPlan != null && review?['built'] == null;
   List get plugins => catalog?['plugins'] as List? ?? [];
   Map? get installation => selected?['installation'] as Map?;
   List get versions => installation?['versions'] as List? ?? [];
@@ -178,8 +182,12 @@ class _PluginBundlesState extends State<PluginBundles> {
       'ecosystem': ecosystem,
       'source': source(),
     }) as Map;
+    await waitForReview(started['id'] as String);
+  }
+
+  Future<void> waitForReview(String id) async {
     if (!mounted) return;
-    job = started['id'] as String;
+    setState(() => job = id);
     try {
       while (mounted) {
         final result = await call('poll', {'id': job}) as Map;
@@ -205,12 +213,30 @@ class _PluginBundlesState extends State<PluginBundles> {
     }
   }
 
+  Map<String, dynamic> reviewedTarget() => {
+    'token': review!['token'],
+    'installation': updating?['installation']['id'],
+    'expected': updating?['installation']['revision'],
+  };
+
+  Future<void> buildPlugin() async {
+    setState(() {
+      building = true;
+      progress = null;
+    });
+    try {
+      final started = await call('build', reviewedTarget()) as Map;
+      await waitForReview(started['id'] as String);
+    } finally {
+      if (mounted) {
+        setState(() => building = false);
+        await load();
+      }
+    }
+  }
+
   Future<void> install() async {
-    final result = await call('install', {
-      'token': review!['token'],
-      'installation': updating?['installation']['id'],
-      'expected': updating?['installation']['revision'],
-    }) as Map;
+    final result = await call('install', reviewedTarget()) as Map;
     if (!mounted) return;
     setState(() {
       selected = result;
@@ -361,6 +387,45 @@ class _PluginBundlesState extends State<PluginBundles> {
       style: Theme.of(context).textTheme.titleMedium,
     ),
     const SizedBox(height: 16),
+    if (review != null) ...[
+      Text(
+        '${review!['snapshot']['manifest']['name']} · ${review!['snapshot']['manifest']['version']}',
+        style: Theme.of(context).textTheme.titleMedium,
+      ),
+      Text(
+        '${(review!['snapshot']['manifest']['skills'] as List).length} skills',
+      ),
+      if (review!['buildProblem'] case final String problem)
+        Text(
+          problem,
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        ),
+      if (needsBuild) ...[
+        const SizedBox(height: 12),
+        Text('Build required', style: Theme.of(context).textTheme.titleSmall),
+        Text(
+          'Run ${buildPlan!['script']} in an isolated copy. '
+          'Network access is disabled. The command can run for up to '
+          '${buildPlan!['timeoutSeconds']} seconds.',
+        ),
+        details('Build details', [
+          SelectableText('Node executable\n${buildPlan!['runtime']}'),
+          SelectableText('Expected output\n${buildPlan!['output']}'),
+          SelectableText(
+            'Reviewed source SHA-256\n${buildPlan!['inputDigest']}',
+          ),
+          SelectableText(
+            'Node executable SHA-256\n${buildPlan!['runtimeDigest']}',
+          ),
+        ]),
+      ],
+      if (review!['built'] != null) const Text('Build output verified'),
+      ...capabilities(review!['snapshot']['manifest'] as Map),
+      details('Source and resources', [
+        SelectableText(const JsonEncoder.withIndent('  ').convert(review)),
+      ]),
+      const SizedBox(height: 12),
+    ],
     select('Ecosystem', ecosystem, {
       'codex': 'Codex',
       'dsh': 'DeepSeek Harness',
@@ -405,22 +470,11 @@ class _PluginBundlesState extends State<PluginBundles> {
           field('SHA-256 (optional)', digest, 'plugin-digest'),
         field('Subdirectory (optional)', subdirectory, 'plugin-subdirectory'),
       ]),
-    if (progress != null)
-      Text('${progress!['phase']} · ${progress!['bytes'] ?? 0} bytes'),
+    if (building)
+      const Text('Building plugin...')
+    else if (progress != null && progress!['bytes'] != null)
+      Text('${progress!['phase']} ? ${progress!['bytes']} bytes'),
     const SizedBox(height: 12),
-    if (review != null) ...[
-      Text(
-        '${review!['snapshot']['manifest']['name']} · ${review!['snapshot']['manifest']['version']}',
-        style: Theme.of(context).textTheme.titleMedium,
-      ),
-      Text(
-        '${(review!['snapshot']['manifest']['skills'] as List).length} skills',
-      ),
-      ...capabilities(review!['snapshot']['manifest'] as Map),
-      details('Source and resources', [
-        SelectableText(const JsonEncoder.withIndent('  ').convert(review)),
-      ]),
-    ],
   ];
   Widget formActions() => Wrap(
     spacing: 8,
@@ -432,7 +486,13 @@ class _PluginBundlesState extends State<PluginBundles> {
           onPressed: busy ? null : () => act(inspect),
           child: const Text('Inspect'),
         )
-      else
+      else if (needsBuild)
+        FilledButton(
+          key: const Key('build-plugin'),
+          onPressed: busy ? null : () => act(buildPlugin),
+          child: const Text('Run build'),
+        )
+      else if (review?['buildProblem'] == null)
         FilledButton(
           key: const Key('install-plugin'),
           onPressed: busy ? null : () => act(install),
@@ -444,7 +504,7 @@ class _PluginBundlesState extends State<PluginBundles> {
           onPressed: () => call('cancel', {'id': job}).catchError((e) {
             if (mounted) setState(() => error = e.toString());
           }),
-          child: const Text('Cancel inspection'),
+          child: Text(building ? 'Cancel build' : 'Cancel inspection'),
         ),
       TextButton(
         onPressed: busy
@@ -571,6 +631,125 @@ class _PluginBundlesState extends State<PluginBundles> {
     ];
   }
 
+  Future<void> confirmRecovery(
+    String action,
+    Map<String, dynamic> fields,
+    String title,
+  ) async {
+    final result = await call(action, fields) as Map;
+    if (!mounted) return;
+    final status = result['status'] as Map?;
+    final inventory = result['inventory'] as Map;
+    final files = inventory['files'] as List;
+    final count = files.length;
+    setState(() => reviewingRecovery = true);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (status?['phase'] case final String phase)
+                Text('Status: $phase'),
+              if (status?['error'] case final String error) Text(error),
+              Text('$count ${count == 1 ? 'file' : 'files'}'),
+              const SizedBox(height: 8),
+              SelectableText(result['path'] as String),
+              if (files.isNotEmpty)
+                details('Files', [
+                  for (final file in files.take(20))
+                    SelectableText(file['path'] as String),
+                  if (count > 20) Text('and ${count - 20} more'),
+                ]),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Close'),
+          ),
+          TextButton(
+            key: const Key('remove-plugin-recovery'),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove files'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    setState(() => reviewingRecovery = false);
+    if (confirmed != true) return;
+    await call('removeRecovery', {'token': result['token']});
+    await load();
+    if (mounted) setState(() => notice = 'Retained files removed.');
+  }
+
+  List<Widget> recoveryOptions() {
+    final stages = catalog?['recovery'] as List? ?? [];
+    final unused = catalog?['unused'] as List? ?? [];
+    if (stages.isEmpty && unused.isEmpty) return [];
+    final visibleStages = stages.take(recoveryLimit).toList();
+    return [
+      details('Recovery', [
+        for (final stage in visibleStages)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(
+              (stage as String).startsWith('build-')
+                  ? 'Build attempt'
+                  : 'Installation attempt',
+            ),
+            subtitle: Text(stage, maxLines: 1, overflow: TextOverflow.ellipsis),
+            onTap: busy
+                ? null
+                : () => act(
+                    () => confirmRecovery('recovery', {
+                      'stage': stage,
+                    }, 'Installation attempt'),
+                  ),
+          ),
+        for (final resource in unused.take(
+          recoveryLimit - visibleStages.length,
+        ))
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(
+              resource['kind'] == 'archive'
+                  ? 'Unused source archive'
+                  : 'Unused plugin files',
+            ),
+            subtitle: Text(
+              resource['digest'] as String,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            onTap: busy
+                ? null
+                : () => act(
+                    () => confirmRecovery('reviewUnused', {
+                      'kind': resource['kind'],
+                      'digest': resource['digest'],
+                    }, 'Unused plugin data'),
+                  ),
+          ),
+        if (stages.length + unused.length > recoveryLimit)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: busy
+                  ? null
+                  : () => setState(() => recoveryLimit += 12),
+              child: const Text('Show more'),
+            ),
+          ),
+      ]),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: !busy,
@@ -581,7 +760,8 @@ class _PluginBundlesState extends State<PluginBundles> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (busy) const LinearProgressIndicator(minHeight: 2),
+          if (busy && !reviewingRecovery)
+            const LinearProgressIndicator(minHeight: 2),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
             child: SegmentedButton<String>(
@@ -673,66 +853,7 @@ class _PluginBundlesState extends State<PluginBundles> {
                             }),
                     ),
                 ],
-                if ((catalog?['recovery'] as List? ?? []).isNotEmpty)
-                  details('Recovery', [
-                    for (final stage in catalog!['recovery'] as List)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(stage.toString()),
-                        onTap: () => act(() async {
-                          final value = await call('recovery', {
-                            'stage': stage,
-                          });
-                          if (mounted) {
-                            await showDialog<void>(
-                              context: this.context,
-                              builder: (context) => AlertDialog(
-                                title: const Text('Installation attempt'),
-                                content: SingleChildScrollView(
-                                  child: SelectableText(
-                                    const JsonEncoder.withIndent('  ')
-                                        .convert(value),
-                                  ),
-                                ),
-                                actions: [
-                                  TextButton(
-                                    key: const Key('remove-plugin-recovery'),
-                                    onPressed: () async {
-                                      try {
-                                        await call('removeRecovery', {
-                                          'token': (value as Map)['token'],
-                                        });
-                                        if (context.mounted) {
-                                          Navigator.pop(context);
-                                        }
-                                        await load();
-                                        if (mounted) {
-                                          setState(
-                                            () => notice = 'Staged installation data removed.',
-                                          );
-                                        }
-                                      } catch (e) {
-                                        if (mounted) {
-                                          setState(() => error = e.toString());
-                                        }
-                                        if (context.mounted) {
-                                          Navigator.pop(context);
-                                        }
-                                      }
-                                    },
-                                    child: const Text('Remove staged data'),
-                                  ),
-                                  TextButton(
-                                    onPressed: () => Navigator.pop(context),
-                                    child: const Text('Close'),
-                                  ),
-                                ],
-                              ),
-                            );
-                          }
-                        }),
-                      ),
-                  ]),
+                ...recoveryOptions(),
               ],
             ),
           ),

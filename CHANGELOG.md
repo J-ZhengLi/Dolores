@@ -7,7 +7,7 @@ published versions use SemVer and an ISO date.
 
 ### Added
 
-- Experimental Plugins settings can inspect and install Codex/DSH bundles, manage portable skills and retained versions, and preserve active-run resources. DSH execution and complete plugin workflow qualification remain in progress.
+- Experimental Plugins settings can inspect and install Codex/DSH bundles, review isolated Node builds, and remove unused retained files. Enabled skills and their resources stay pinned for each active run.
 
 ### Changed
 

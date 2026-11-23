@@ -273,6 +273,44 @@ impl SqliteStore {
         Ok(())
     }
 
+    pub(super) fn unused_plugin_resources(
+        &self,
+        digests: &[String],
+        archive: bool,
+    ) -> Result<Vec<String>, String> {
+        if digests.is_empty() {
+            return Ok(vec![]);
+        }
+        if digests.len() > 512
+            || digests
+                .iter()
+                .any(|digest| !dolores_core::skill_packages::valid_digest(digest))
+        {
+            return Err("Choose up to 512 exact plugin resource identities.".into());
+        }
+        let connection = self.lock()?;
+        let (field, pin) = if archive {
+            ("$.source.archiveDigest", "archive_digest")
+        } else {
+            ("$.snapshot.digest", "digest")
+        };
+        // Only fixed column names above can enter the statement. EXCEPT treats
+        // candidate arrays as sets and applies one snapshot across all scopes.
+        let query = format!(
+            "SELECT value FROM json_each(?1)
+             EXCEPT SELECT json_extract(v.value, ?2)
+               FROM plugin_installations i, json_each(i.data, '$.versions') v
+             EXCEPT SELECT {pin} FROM plugin_bundle_pins
+             ORDER BY 1"
+        );
+        let mut statement = connection.prepare(&query).map_err(storage_error)?;
+        let raw = serde_json::to_string(digests).map_err(storage_error)?;
+        let rows = statement
+            .query_map(params![raw, field], |row| row.get(0))
+            .map_err(storage_error)?;
+        rows.map(|row| row.map_err(storage_error)).collect()
+    }
+
     pub(super) fn plugin_referenced(&self, digest: &str, archive: bool) -> Result<bool, String> {
         if !dolores_core::skill_packages::valid_digest(digest) {
             return Err("Choose an exact plugin resource identity.".into());

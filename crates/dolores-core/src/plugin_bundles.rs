@@ -394,15 +394,44 @@ impl Source {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BuildReceipt {
+    pub input_digest: String,
+    pub runtime_digest: String,
+    pub node_version: String,
+    pub script: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Version {
     pub snapshot: Snapshot,
     pub source: Source,
     pub installed_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<BuildReceipt>,
 }
 impl Version {
     pub fn validate(&self) -> Result<(), String> {
         self.snapshot.validate()?;
         self.source.validate()?;
+        if let Some(build) = &self.build {
+            validate_path(&build.script)?;
+            if self.snapshot.manifest.ecosystem != Ecosystem::Dsh
+                || !valid_digest(&build.input_digest)
+                || !valid_digest(&build.runtime_digest)
+                || build.input_digest == self.snapshot.digest
+                || !text(&build.node_version, 128, false)
+                || !self
+                    .snapshot
+                    .resources
+                    .iter()
+                    .any(|resource| resource.path == build.script)
+            {
+                return Err(
+                    "Plugin build receipt contains an invalid source or runtime identity.".into(),
+                );
+            }
+        }
         if self.installed_at < 0 {
             return Err("Plugin installation time is invalid.".into());
         }

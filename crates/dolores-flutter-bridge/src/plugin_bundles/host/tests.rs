@@ -309,3 +309,255 @@ fn review_tokens_are_scope_bound_expire_and_never_activate_executable_services()
     .contains("expired"));
     assert_eq!(store.plugin_installations(GLOBAL_ROOT).unwrap().len(), 1);
 }
+
+#[test]
+fn retained_cleanup_rechecks_references_and_preserves_changed_files() {
+    let profile = tempfile::tempdir().unwrap();
+    let (engine, store) = setup(profile.path());
+    let cache = Cache::open(profile.path()).unwrap();
+    let input = source(profile.path(), "1");
+    let deep = input.join("a/b/c/d/e/f/g/h/i/j/k");
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("example.txt"), "maximum supported depth").unwrap();
+    let original = super::super::inspect_directory(Ecosystem::Codex, &input).unwrap();
+    let digest = original.snapshot.digest.clone();
+    let payload = cache.publish(&original).unwrap();
+    let archive = cache
+        .retain_archive(b"exact downloaded package bytes")
+        .unwrap();
+    assert_eq!(
+        call(&engine, Request::List).unwrap()["unused"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let review = |kind, digest: &str| {
+        call(
+            &engine,
+            Request::ReviewUnused {
+                kind,
+                digest: digest.into(),
+            },
+        )
+    };
+    let remove = |saved: &Value| {
+        call(
+            &engine,
+            Request::RemoveRecovery {
+                token: saved["token"].as_str().unwrap().into(),
+            },
+        )
+    };
+    let reviewed = review(CachedKind::Content, &digest).unwrap();
+
+    let token = inspect(&engine, source(profile.path(), "1"));
+    let plugin = installed(
+        &call(
+            &engine,
+            Request::Install {
+                token,
+                installation: None,
+                expected: None,
+            },
+        )
+        .unwrap(),
+    );
+    assert!(remove(&reviewed).unwrap_err().contains("referenced"));
+    let plugin = installed(
+        &call(
+            &engine,
+            Request::Activate {
+                id: plugin.id,
+                revision: plugin.revision,
+                digest: digest.clone(),
+                enabled: true,
+            },
+        )
+        .unwrap(),
+    );
+    let roots = [GLOBAL_ROOT.into()];
+    store.pin_plugin_bundles("held-run", &roots).unwrap();
+    call(
+        &engine,
+        Request::Remove {
+            id: plugin.id,
+            revision: plugin.revision,
+        },
+    )
+    .unwrap();
+    assert!(review(CachedKind::Content, &digest)
+        .unwrap_err()
+        .contains("active run"));
+    store.release_plugin_bundles("held-run").unwrap();
+    let reviewed = review(CachedKind::Content, &digest).unwrap();
+    let added = payload.join("notes.txt");
+    std::fs::write(&added, "user notes").unwrap();
+    assert!(remove(&reviewed).is_err());
+    assert_eq!(std::fs::read_to_string(&added).unwrap(), "user notes");
+    std::fs::remove_file(added).unwrap();
+    remove(&review(CachedKind::Content, &digest).unwrap()).unwrap();
+    assert!(!payload.exists());
+
+    let reviewed = review(CachedKind::Archive, &archive).unwrap();
+    let file = profile
+        .path()
+        .join("plugin-bundles/archives")
+        .join(&archive);
+    std::fs::write(&file, "modified source archive").unwrap();
+    assert!(remove(&reviewed).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "modified source archive"
+    );
+    std::fs::write(&file, "exact downloaded package bytes").unwrap();
+    remove(&review(CachedKind::Archive, &archive).unwrap()).unwrap();
+    assert!(!file.exists());
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires Windows Node isolation and a direct Node executable on PATH"]
+fn approved_build_cancels_and_retries_without_publishing_partial_output() {
+    let profile = tempfile::tempdir().unwrap();
+    let (mut engine, store) = setup(profile.path());
+    let host =
+        dolores_tools_command::isolation::Host::open(&profile.path().join("isolation")).unwrap();
+    engine.isolation_host = Some(host.clone());
+    let root = profile.path().join("dsh-source");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(profile.path().join("private.txt"), "fixture secret").unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        json!({
+            "name":"fixture-build", "version":"1.0.0", "main":"lib/index.js", "dsh":{},
+            "scripts":{"build":"node ./build.mjs"},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("build.mjs"),
+        r#"
+        import fs from 'node:fs';
+        try {
+          fs.readFileSync('../../../../private.txt');
+          throw new Error('Private fixture was readable');
+        } catch (error) {
+          if (error.code !== 'EACCES' && error.code !== 'EPERM') throw error;
+        }
+        fs.writeFileSync('started.txt', 'build started');
+        setTimeout(() => {
+          fs.mkdirSync('lib');
+          fs.writeFileSync('lib/index.js', 'export default {};');
+        }, 2000);
+    "#,
+    )
+    .unwrap();
+    let id = call(
+        &engine,
+        Request::Inspect {
+            ecosystem: Ecosystem::Dsh,
+            source: acquisition::Request::Directory { path: root.clone() },
+        },
+    )
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let poll = || call(&engine, Request::Poll { id: id.clone() }).unwrap();
+    let wait = || {
+        let start = Instant::now();
+        loop {
+            let value = poll();
+            if value["running"] == false {
+                return value;
+            }
+            assert!(start.elapsed() < Duration::from_secs(45), "{value}");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    let before = wait();
+    assert!(before["error"].is_null(), "{before}");
+    assert!(before["review"]["buildProblem"].is_null(), "{before}");
+    assert_eq!(before["review"]["buildPlan"]["output"], "lib/index.js");
+    let token = before["review"]["token"].as_str().unwrap().to_owned();
+    let install = || {
+        call(
+            &engine,
+            Request::Install {
+                token: token.clone(),
+                installation: None,
+                expected: None,
+            },
+        )
+    };
+    let build = || {
+        call(
+            &engine,
+            Request::Build {
+                token: token.clone(),
+                installation: None,
+                expected: None,
+            },
+        )
+    };
+    assert!(install().unwrap_err().contains("Build the reviewed plugin"));
+    assert!(store.plugin_installations(GLOBAL_ROOT).unwrap().is_empty());
+    build().unwrap();
+    let cache = Cache::open(profile.path()).unwrap();
+    let start = Instant::now();
+    loop {
+        if cache.retained_stages().unwrap().iter().any(|stage| {
+            profile
+                .path()
+                .join("plugin-bundles/staging")
+                .join(stage)
+                .join("payload/started.txt")
+                .is_file()
+        }) {
+            break;
+        }
+        let value = poll();
+        assert_eq!(value["running"], true, "{value}");
+        assert!(start.elapsed() < Duration::from_secs(25), "{value}");
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    call(&engine, Request::Cancel { id: id.clone() }).unwrap();
+    let stopped = wait();
+    assert!(!stopped["error"].is_null(), "{stopped}");
+    assert!(stopped["review"]["built"].is_null(), "{stopped}");
+    assert!(store.plugin_installations(GLOBAL_ROOT).unwrap().is_empty());
+    assert_eq!(host.pending_cleanup().unwrap(), 0);
+    let failed = cache.retained_stages().unwrap().pop().unwrap();
+    assert_eq!(
+        Cache::recovery_status(profile.path(), &failed).unwrap()["phase"],
+        "canceled"
+    );
+
+    build().unwrap();
+    let built = wait();
+    assert!(built["error"].is_null(), "{built}");
+    assert!(
+        built["review"]["built"]["nodeVersion"].is_string(),
+        "{built}"
+    );
+    let ready = built["review"]["buildStage"].as_str().unwrap();
+    assert!(cache.retained_stages().unwrap().contains(&ready.to_owned()));
+    let version = installed(&install().unwrap()).versions.remove(0);
+    assert_eq!(
+        version.build.unwrap().input_digest,
+        before["review"]["snapshot"]["digest"]
+    );
+    cache.verify(&version.snapshot).unwrap();
+    assert!(!root.join("lib").exists());
+    let stages = cache.retained_stages().unwrap();
+    assert_eq!(stages.len(), 2);
+    assert!(stages.contains(&failed) && stages.contains(&ready.to_owned()));
+    assert_eq!(host.pending_cleanup().unwrap(), 0);
+    let (interrupted, _, _) = cache.build_stage().unwrap();
+    assert_eq!(
+        Cache::recovery_status(profile.path(), &interrupted).unwrap()["phase"],
+        "interrupted"
+    );
+}

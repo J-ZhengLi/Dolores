@@ -373,6 +373,9 @@ impl SessionStore for SqliteStore {
     fn recover_plugin_bundle_pins(&self) -> Result<(), String> {
         self.clear_plugin_bundle_pins()
     }
+    fn unused_plugin_bundles(&self, digests: &[String], archive: bool) -> Result<Vec<String>, String> {
+        self.unused_plugin_resources(digests, archive)
+    }
     fn plugin_bundle_referenced(&self, digest: &str, archive: bool) -> Result<bool, String> {
         self.plugin_referenced(digest, archive)
     }

@@ -36,6 +36,7 @@ class PluginBridge implements ChatBridge {
       failInstall = false,
       pending = false,
       canceled = false;
+  bool needsBuild = false, built = false, retainedArchive = false;
   int revision = 1;
   Map<String, dynamic> view() => {
     'status': enabled ? 'active' : 'installed',
@@ -68,9 +69,28 @@ class PluginBridge implements ChatBridge {
         return {
           'plugins': [if (installed) view()],
           'recovery': [],
+          'unused': [
+            if (retainedArchive) {'kind': 'archive', 'digest': digest},
+          ],
         };
       case 'inspect':
         return {'id': 'inspection', 'running': true};
+      case 'build':
+        built = true;
+        return {'id': 'build', 'running': true};
+      case 'reviewUnused':
+        return {
+          'token': 'unused-review',
+          'inventory': {
+            'files': [
+              {'path': digest},
+            ],
+          },
+          'path': 'C:/private/plugin-bundles/archives/$digest',
+        };
+      case 'removeRecovery':
+        retainedArchive = false;
+        return {'removed': true};
       case 'poll':
         return {
           'running': pending && !canceled,
@@ -86,6 +106,16 @@ class PluginBridge implements ChatBridge {
               : {
                   'token': 'review',
                   'snapshot': snapshot(),
+                  if (needsBuild)
+                    'buildPlan': {
+                      'script': 'scripts/build.mjs',
+                      'output': 'lib/index.js',
+                      'runtime': 'C:/Node/node.exe',
+                      'timeoutSeconds': 30,
+                      'inputDigest': digest,
+                      'runtimeDigest': digest,
+                    },
+                  if (built) 'built': {'nodeVersion': '24.22.1'},
                   'source': {
                     'kind': 'archive',
                     'location': 'C:/public/plugin.zip',
@@ -163,6 +193,39 @@ Future<void> tap(WidgetTester tester, Finder finder) async {
 
 void main() {
   setUpAll(loadReviewFonts);
+  testWidgets('reviewed build requires a separate install action', (
+    tester,
+  ) async {
+    final bridge = PluginBridge()..needsBuild = true;
+    final key = GlobalKey();
+    await show(tester, bridge, key: key);
+    await tap(tester, find.byKey(const Key('add-plugin')));
+    await tap(tester, find.text('Choose archive'));
+    await tap(tester, find.byKey(const Key('inspect-plugin')));
+    expect(find.byKey(const Key('build-plugin')), findsOneWidget);
+    expect(find.byKey(const Key('install-plugin')), findsNothing);
+    expect(bridge.built, false);
+
+    await tap(tester, find.byKey(const Key('build-plugin')));
+    expect(find.byKey(const Key('install-plugin')), findsOneWidget);
+    expect(bridge.installed, false);
+    await tap(tester, find.byKey(const Key('install-plugin')));
+    expect(bridge.installed, true);
+  });
+
+  testWidgets('unused archive removal requires reviewing the retained file', (
+    tester,
+  ) async {
+    final bridge = PluginBridge()..retainedArchive = true;
+    await show(tester, bridge, key: GlobalKey());
+    await tap(tester, find.text('Recovery'));
+    await tap(tester, find.text('Unused source archive'));
+    expect(find.text('1 file'), findsOneWidget);
+    expect(bridge.retainedArchive, true);
+    await tap(tester, find.byKey(const Key('remove-plugin-recovery')));
+    expect(find.text('Retained files removed.'), findsOneWidget);
+    expect(bridge.retainedArchive, false);
+  });
   testWidgets(
     'failed install retains source and review for keyboard retry; enable is separate',
     (tester) async {
@@ -283,6 +346,11 @@ void main() {
           await tap(tester, find.text('Back'));
           await tap(tester, find.byKey(const Key('add-plugin')));
           await capture(tester, key, 'hc02-plugins-install-$label');
+          bridge.needsBuild = true;
+          await tap(tester, find.text('Choose archive'));
+          await tap(tester, find.byKey(const Key('inspect-plugin')));
+          expect(find.text('Build required'), findsOneWidget);
+          await capture(tester, key, 'hc02-plugins-build-$label');
           expect(tester.takeException(), isNull);
         },
       );

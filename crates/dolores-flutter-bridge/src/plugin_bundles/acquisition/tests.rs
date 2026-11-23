@@ -1,4 +1,5 @@
 use super::*;
+use crate::plugin_bundles::cache::Cache;
 use std::{
     io::{Cursor, Read, Write},
     net::TcpListener,
@@ -100,7 +101,7 @@ async fn local_archive_retains_exact_bytes_and_cancellation_changes_no_installat
     value.source.validate().unwrap();
     let name = value.stage.unwrap();
     assert_eq!(
-        recovery_status(profile.path(), &name).unwrap()["phase"],
+        Cache::recovery_status(profile.path(), &name).unwrap()["phase"],
         "ready"
     );
     assert!(!profile.path().join("plugin-bundles/content").exists());
@@ -209,7 +210,8 @@ async fn interrupted_offline_redirect_and_canceled_downloads_remain_recoverable(
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     assert_eq!(stages.len(), 1);
-    let status = recovery_status(profile.path(), stages[0].file_name().to_str().unwrap()).unwrap();
+    let status =
+        Cache::recovery_status(profile.path(), stages[0].file_name().to_str().unwrap()).unwrap();
     assert_eq!(status["phase"], "failed");
     let (url, handle) = server(vec![], 0, true);
     assert!(acquire_with(
@@ -267,7 +269,7 @@ async fn interrupted_offline_redirect_and_canceled_downloads_remain_recoverable(
         .find_map(|p| p.stage.clone())
         .unwrap();
     assert_eq!(
-        recovery_status(profile.path(), &stage).unwrap()["phase"],
+        Cache::recovery_status(profile.path(), &stage).unwrap()["phase"],
         "canceled"
     );
     assert!(!profile.path().join("plugin-bundles/content").exists());

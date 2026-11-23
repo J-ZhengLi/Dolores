@@ -8,6 +8,7 @@ fn version(n: u32) -> Version {
     let digest = format!("{n:064x}");
     Version {
         installed_at: 1,
+        build: None,
         source: Source {
             kind: SourceKind::Archive,
             location: std::env::temp_dir()

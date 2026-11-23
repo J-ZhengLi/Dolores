@@ -1,6 +1,6 @@
 # Project and global skills
 
-## Ecosystem bundles — HC02 in progress
+## Ecosystem bundles
 
 Settings → Plugins manages a bundle separately from ordinary source skills and
 the single-skill ZIP format below. Inspect a selected folder/archive, a public
@@ -8,7 +8,17 @@ GitHub commit with its archive digest, or an exact package-version archive URL.
 Inspection retains original files, reads metadata and starts no package code.
 Install and Enable are separate actions. An update adds a retained version;
 selecting it changes future runs. Per-skill controls retain upstream text and
-resource paths. Installation metadata is not workflow qualification.
+resource paths.
+
+For a DSH source with a missing declared entry file, inspection can offer a
+reviewed direct Node build from the bundle. The plan binds the source, executable
+digest, script, expected output and time limits. Build runs in an owned Windows
+isolation workspace with network access denied. Required dependencies must be
+present at compatible bundled versions. Dolores checks the Node version and
+starts only the reviewed script. Distributions that require a package manager,
+lifecycle hooks or compound shell commands need a prebuilt package. A successful
+build preserves source bytes, verifies the output and returns to review. Install
+then publishes the new snapshot and records its source and runtime digests.
 
 Human desktop/channel turns through the native conversation host pin enabled
 bundles and their per-skill choices. The read-only `read_plugin_skill` tool lists
@@ -18,7 +28,10 @@ file discovery retains its directory-name rule. A separate Dolores capability
 mapping accompanies loaded skills; upstream files are never rewritten and
 Markdown command substitution remains inert. Scripts, commands, external tools
 and subagents retain their own advertised availability and native permission rules.
-Children inherit the parent's pinned bundle set without gaining new file scope.
+Use Dolores's owned `browser` when the run advertises it. An explicit Playwright
+fallback can use a separately installed runtime through `run_command` and
+follows normal command review. Children inherit the parent's pinned bundle set
+without gaining new file scope.
 Compaction retains the same tool owner. Scheduled/computer-use activation is not
 included in this bundle slice.
 
@@ -27,14 +40,18 @@ silently shadowing one installation. Active runs retain their admitted version
 after updates, disables or installation removal. Interrupted-run pin recovery
 releases references without replaying work. Changed resources refuse reads and
 are preserved on removal. A failed catalogue save retains verified content and
-the reviewed installation for retry. Recovery details list retained staging;
-removal rechecks the reviewed inventory and refuses changed/redirected paths.
+the reviewed installation for retry. Recovery lists retained attempts and
+unused source archives and plugin files. A stopped build retains its attempt and
+requires another explicit build approval. After restarting, inspect the source
+again before retrying. Removal rechecks the
+reviewed inventory and all installation and active-run references. Changed and
+redirected paths are preserved.
 
 Bundle storage allows 32 MiB archives, 64 MiB expanded, 16 MiB per file, 4096
 files/directories and 256 skills; each scope retains 32 installations and each
 installation 16 versions. These allocations are distinct from selected ordinary
-skill and model context limits. Executable DSH services, package builds and
-broader workflow support remain subject to the
+skill and model context limits. Executable DSH services and broader workflow
+support remain subject to the
 [HC02 acceptance gates](../plans/harness-compatibility/hc02.md) and dependent batches.
 
 ## Ordinary source skills

@@ -26,6 +26,7 @@ dolores-tools-browser = { path = "../dolores-tools-browser" }
 directories = "6"
 serde.workspace = true
 serde_json.workspace = true
+semver = "1"
 toml_edit = { version = "0.25", features = ["serde"] }
 regex = "1"
 base64 = "0.22"

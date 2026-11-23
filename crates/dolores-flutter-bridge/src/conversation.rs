@@ -1739,6 +1739,7 @@ pub(super) async fn execute(
                                 | "search_text"
                                 | "edit_text_file"
                                 | "create_text_file"
+                                | "read_plugin_skill"
                         )
                     })
                     .cloned()

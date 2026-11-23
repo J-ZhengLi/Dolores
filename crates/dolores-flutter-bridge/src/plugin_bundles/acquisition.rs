@@ -1,7 +1,7 @@
 //! Explicit source acquisition. It writes only owned staging and never executes
 //! package lifecycle scripts, Git hooks, a source checkout, or a model request.
 use super::{inspect_archive, inspect_directory, Inspected};
-use crate::skill_packages::bundles::{read, strict, write_new};
+use crate::skill_packages::bundles::{strict, write_new};
 use cap_std::fs::{Dir, OpenOptions};
 use dolores_core::plugin_bundles::{Ecosystem, Source, SourceKind, MAX_ARCHIVE_BYTES};
 use serde::{Deserialize, Serialize};
@@ -405,22 +405,6 @@ async fn acquire_with(
         source,
         archive: Some(bytes),
         stage: Some(stage.name),
-    })
-}
-
-/// Read a bounded status receipt without treating partial bytes as a package.
-pub fn recovery_status(profile: &Path, name: &str) -> Result<serde_json::Value, String> {
-    if !name.starts_with("download-") || uuid::Uuid::parse_str(&name[9..]).is_err() {
-        return Err("Choose an exact download recovery attempt.".into());
-    }
-    let profile = Dir::open_ambient_dir(profile, cap_std::ambient_authority())
-        .map_err(|_| "Plugin profile is unavailable.")?;
-    let root = strict(&profile, "plugin-bundles", false)?;
-    let stages = strict(&root, "staging", false)?;
-    let stage = strict(&stages, name, false)?;
-    let status = read(&stage, "status.json", 8192)?;
-    serde_json::from_slice(&status).map_err(|_| {
-        "Plugin recovery receipt is incomplete. Retained bytes remain available.".into()
     })
 }
 

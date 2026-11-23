@@ -51,36 +51,21 @@ differ from folder names. Global/project bundle namespace collisions refuse
 silent shadowing. Active runs hold their original resources across update/disable.
 Installation and reading do not execute package scripts or DSH services.
 
-## Resume HC02
+## Resume the compatibility plan
 
-1. Inspect status and the affected code. Use CodeGraph first when an index and
-   working CLI/tool are available; the previous MCP tool is no longer available
-   in this chat. Verify any continuation assumptions against the current source.
-2. Complete the visible bounded build plan, owned execution and interrupted-build
-   recovery, plus dependency-conflict handling/qualification.
-3. Complete explicit cleanup of retained unreferenced content and archives.
-   Changed/unknown files and resources pinned by another scope/run must survive.
-   Existing staging removal is reviewed and refuses changed inventories.
-4. Qualify normal and inline fallback workflows for unchanged Superpowers and the
-   independent Build Web Apps bundle. Successful file reads prove resource
-   plumbing, not that a model followed those workflows. Qualify optional scripts
-   and delegation separately, preserving upstream bytes and native authority.
-5. Finish all HC02 failure cases, native management recovery and UI evidence.
-   Update owning contracts, changelog and acceptance limits when the batch passes,
-   then commit HC02. Continue HC03–HC08 under their existing gates.
+The development location remains this Windows checkout. Use the
+[batch index](README.md) for current status. Existing public fixture archives,
+SDKs and ignored evidence can be reused after checking their hashes and build
+identity. Recreate missing sources with the tracked fetch helper.
 
-Review shutdown/cancellation and lock behavior, bounded reads/result pagination,
-run-pin release and dormant resources during this completion work. The checkpoint
-contains passing focused checks, not a comprehensive correctness review.
-
-## Reproduce on the new computer
+## Reproduce the checkpoint fixtures
 
 Clone/fetch the repository and use the pushed `master` checkpoint. Install the
 Windows x64 prerequisites in [CONTRIBUTING.md](../../../CONTRIBUTING.md). Recorded
 baselines are Rust 1.99.1, Flutter 3.47.5 / Dart 3.13.4 and Node 24.22.1 for DSH
 probes. Use the normal desktop helper, preserving real profiles and credentials.
-The root AGENTS instructions can reference machine-specific optional helpers;
-resolve their availability on the new host before use.
+The root AGENTS instructions can reference machine-specific optional helpers.
+Use them when installed.
 
 The [public corpus](../../../adapters/plugins/corpus.json) freezes source revisions,
 archive/content hashes and licenses. Recreate archives rather than copying private
@@ -117,4 +102,4 @@ fixture/native-bridge evidence, not live-model, physical-input or real-IM accept
 Local raw receipts/renders were retained under `output/hc02/` (not part of Git).
 The authoritative scripts and corpus pins are tracked so the new computer can
 reproduce them. SDKs, compiled binaries, caches, test profiles, credentials and
-other ignored artifacts are not transferred by the push. Rebuild on the new host.
+other ignored artifacts are not transferred by the push. Rebuild when the source or desktop bundle changes.

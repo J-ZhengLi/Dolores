@@ -34,6 +34,7 @@ fn install(profile: &Path, store: &Arc<dyn SessionStore>, text: &str) -> Install
             archive_digest: None,
         },
         installed_at: 1,
+        build: None,
     };
     let plugin = Installation {
         schema: 1,

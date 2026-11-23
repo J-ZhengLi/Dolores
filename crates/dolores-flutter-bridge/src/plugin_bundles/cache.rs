@@ -9,6 +9,7 @@ use dolores_core::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -56,11 +57,20 @@ pub struct Recovery {
     pub directories: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum CachedKind {
+    Content,
+    Archive,
+}
+
 fn stage_name(name: &str) -> Result<(), String> {
-    let valid = ["stage-", "download-", "archive-"].iter().any(|prefix| {
-        name.strip_prefix(prefix)
-            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
-    });
+    let valid = ["stage-", "download-", "archive-", "build-"]
+        .iter()
+        .any(|prefix| {
+            name.strip_prefix(prefix)
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        });
     if !valid {
         return Err("Choose an exact retained plugin installation attempt.".into());
     }
@@ -91,11 +101,118 @@ impl Cache {
         names(&self.staging, MAX_FAILED_STAGES)
     }
 
+    pub(super) fn retained_resources(&self, kind: CachedKind) -> Result<Vec<String>, String> {
+        Ok(names(self.cached(kind), MAX_CACHED_VERSIONS)?
+            .into_iter()
+            .filter(|name| valid_digest(name))
+            .collect())
+    }
+
+    fn cached(&self, kind: CachedKind) -> &Dir {
+        match kind {
+            CachedKind::Content => &self.content,
+            CachedKind::Archive => &self.archives,
+        }
+    }
+
+    pub(super) fn review_unused(&self, kind: CachedKind, digest: &str) -> Result<Recovery, String> {
+        if !valid_digest(digest) {
+            return Err("Choose an exact retained plugin resource.".into());
+        }
+        let directory = self.cached(kind);
+        let review = Self::review_entry(directory, digest)?;
+        match kind {
+            CachedKind::Archive => {
+                self.archive(digest)?;
+            }
+            CachedKind::Content => {
+                let bundle = strict(directory, digest, false)?;
+                if names(&bundle, 3)? != ["payload", "receipt.json"] {
+                    return Err(
+                        "Retained plugin contains unknown files. Its contents were preserved."
+                            .into(),
+                    );
+                }
+                let receipt: Receipt =
+                    serde_json::from_slice(&read(&bundle, "receipt.json", MAX_RECEIPT_BYTES)?)
+                        .map_err(error)?;
+                let payload = strict(&bundle, "payload", false)?;
+                let mut tree = Tree::default();
+                Tree::walk(&payload, "", &mut tree, false)?;
+                if receipt.schema != 1
+                    || receipt.digest != digest
+                    || tree.digest() != digest
+                    || tree.resources() != receipt.resources
+                    || tree.directories() != receipt.directories
+                {
+                    return Err(
+                        "Retained plugin content or receipt changed. Its contents were preserved."
+                            .into(),
+                    );
+                }
+            }
+        }
+        if Self::review_entry(directory, digest)? != review {
+            return Err(
+                "Retained plugin files changed during inspection. Review them again.".into(),
+            );
+        }
+        Ok(review)
+    }
+
+    pub(super) fn remove_unused(&self, kind: CachedKind, review: &Recovery) -> Result<(), String> {
+        if self.review_unused(kind, &review.stage)? != *review {
+            return Err(
+                "Retained plugin files changed after inspection. Review them again.".into(),
+            );
+        }
+        Self::remove_entry(self.cached(kind), review)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn build_stage(&self) -> Result<(String, PathBuf, Dir), String> {
+        if self.retained_stages()?.len() >= MAX_FAILED_STAGES {
+            return Err("Plugin storage retains 32 installation attempts. Review and remove unused staging data before building again.".into());
+        }
+        let name = format!("build-{}", uuid::Uuid::new_v4());
+        self.staging.create_dir(&name).map_err(error)?;
+        let directory = strict(&self.staging, &name, false)?;
+        let path = self.root.join("staging").join(&name);
+        Ok((name, path, directory))
+    }
+
+    pub(super) fn recovery_status(profile: &Path, name: &str) -> Result<serde_json::Value, String> {
+        stage_name(name)?;
+        let owner = Dir::open_ambient_dir(profile, cap_std::ambient_authority()).map_err(error)?;
+        let root = strict(&owner, "plugin-bundles", false)?;
+        let staging = strict(&root, "staging", false)?;
+        let stage = strict(&staging, name, false)?;
+        let file = if name.starts_with("build-") {
+            match stage.symlink_metadata("result.json") {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(serde_json::json!({
+                        "phase":"interrupted",
+                        "error":"Inspect the source to review a fresh build. The interrupted build was not resumed."
+                    }));
+                }
+                _ => "result.json",
+            }
+        } else {
+            "status.json"
+        };
+        let bytes = read(&stage, file, 8192)?;
+        serde_json::from_slice(&bytes).map_err(|_| "Plugin recovery receipt is incomplete.".into())
+    }
+
     pub fn review_stage(&self, name: &str) -> Result<Recovery, String> {
         stage_name(name)?;
-        let metadata = self.staging.symlink_metadata(name).map_err(error)?;
+        Self::review_entry(&self.staging, name)
+    }
+
+    fn review_entry(parent: &Dir, name: &str) -> Result<Recovery, String> {
+        let metadata = parent.symlink_metadata(name).map_err(error)?;
         if metadata.file_type().is_symlink()
-            || self.staging.canonicalize(name).map_err(error)? != Path::new(name)
+            || parent.canonicalize(name).map_err(error)? != Path::new(name)
         {
             return Err("Plugin recovery path is redirected. Its files were preserved.".into());
         }
@@ -106,15 +223,16 @@ impl Cache {
             directories: vec![],
         };
         if metadata.is_file() {
-            let bytes = read(&self.staging, name, MAX_ARCHIVE_BYTES)?;
+            let bytes = read(parent, name, MAX_ARCHIVE_BYTES)?;
             review.files.push(Resource {
                 path: name.into(),
                 bytes: bytes.len(),
                 digest: format!("{:x}", Sha256::digest(&bytes)),
             });
         } else if metadata.is_dir() {
-            let directory = strict(&self.staging, name, false)?;
-            recovery_files(&directory, "", &mut review)?;
+            let directory = strict(parent, name, false)?;
+            let mut available = MAX_BUNDLE_BYTES + MAX_ARCHIVE_BYTES;
+            recovery_files(&directory, "", &mut review, &mut available)?;
         } else {
             return Err("Plugin recovery contains a special file. Its data was preserved.".into());
         }
@@ -126,15 +244,20 @@ impl Cache {
     pub fn remove_stage(&self, review: &Recovery) -> Result<(), String> {
         // Never recursively remove an ambient or computed path. Recheck the
         // reviewed inventory, then remove only those files through its handle.
-        if self.review_stage(&review.stage)? != *review {
-            return Err("Recovery files changed after inspection. Inspect them again before removing staged data.".into());
+        stage_name(&review.stage)?;
+        Self::remove_entry(&self.staging, review)
+    }
+
+    fn remove_entry(parent: &Dir, review: &Recovery) -> Result<(), String> {
+        if Self::review_entry(parent, &review.stage)? != *review {
+            return Err("Recovery files changed after inspection. Inspect them again before removing retained data.".into());
         }
         if review.regular_file {
-            return self.staging.remove_file(&review.stage).map_err(error);
+            return parent.remove_file(&review.stage).map_err(error);
         }
-        let directory = strict(&self.staging, &review.stage, false)?;
+        let directory = strict(parent, &review.stage, false)?;
         for resource in &review.files {
-            let bytes = read(&directory, &resource.path, MAX_ARCHIVE_BYTES)?;
+            let bytes = recovery_read(&directory, &resource.path, MAX_ARCHIVE_BYTES)?;
             if bytes.len() != resource.bytes
                 || format!("{:x}", Sha256::digest(&bytes)) != resource.digest
             {
@@ -150,7 +273,7 @@ impl Cache {
             directory.remove_dir(path).map_err(error)?;
         }
         drop(directory);
-        self.staging.remove_dir(&review.stage).map_err(error)
+        parent.remove_dir(&review.stage).map_err(error)
     }
 
     /// The caller publishes its catalogue transaction only after this succeeds.
@@ -181,15 +304,7 @@ impl Cache {
         self.staging.create_dir(&name).map_err(error)?;
         let stage = strict(&self.staging, &name, false)?;
         let payload = strict(&stage, "payload", true)?;
-        for directory in inspected.tree.directories() {
-            let mut parent = payload.try_clone().map_err(error)?;
-            for part in directory.split('/') {
-                parent = strict(&parent, part, true)?;
-            }
-        }
-        for (path, bytes) in inspected.tree.files() {
-            write_new(&payload, path, bytes)?;
-        }
+        write_tree(&payload, &inspected.tree, None)?;
         let receipt = serde_json::to_vec(&Receipt::from(&inspected.snapshot)).map_err(error)?;
         if receipt.len() > MAX_RECEIPT_BYTES {
             return Err(
@@ -332,7 +447,45 @@ impl Cache {
     }
 }
 
-fn recovery_files(root: &Dir, prefix: &str, review: &mut Recovery) -> Result<(), String> {
+pub(super) fn write_tree(
+    payload: &Dir,
+    tree: &Tree,
+    cancel: Option<&CancellationToken>,
+) -> Result<(), String> {
+    let check = || {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err("Build canceled while preparing the plugin workspace.".to_owned());
+        }
+        Ok(())
+    };
+    for directory in tree.directories() {
+        check()?;
+        let mut parent = payload.try_clone().map_err(error)?;
+        for part in directory.split('/') {
+            parent = strict(&parent, part, true)?;
+        }
+    }
+    for (path, bytes) in tree.files() {
+        check()?;
+        write_new(payload, path, bytes)?;
+    }
+    Ok(())
+}
+
+fn recovery_read(root: &Dir, path: &str, limit: usize) -> Result<Vec<u8>, String> {
+    if let Some(path) = path.strip_prefix("payload/") {
+        read(&strict(root, "payload", false)?, path, limit)
+    } else {
+        read(root, path, limit)
+    }
+}
+
+fn recovery_files(
+    root: &Dir,
+    prefix: &str,
+    review: &mut Recovery,
+    available: &mut usize,
+) -> Result<(), String> {
     let current = if prefix.is_empty() {
         root.try_clone()
     } else {
@@ -340,9 +493,9 @@ fn recovery_files(root: &Dir, prefix: &str, review: &mut Recovery) -> Result<(),
     }
     .map_err(error)?;
     for entry in current.entries().map_err(error)? {
-        if review.files.len() + review.directories.len() >= MAX_ENTRIES {
+        if review.files.len() + review.directories.len() >= MAX_ENTRIES + 16 {
             return Err(
-                "Recovery inventory exceeds 4096 entries. Retained data was preserved.".into(),
+                "Recovery inventory exceeds its entry limit. Retained data was preserved.".into(),
             );
         }
         let name = entry
@@ -355,7 +508,9 @@ fn recovery_files(root: &Dir, prefix: &str, review: &mut Recovery) -> Result<(),
         } else {
             format!("{prefix}/{name}")
         };
-        dolores_core::skill_packages::validate_path(&path)?;
+        dolores_core::skill_packages::validate_path(
+            path.strip_prefix("payload/").unwrap_or(&path),
+        )?;
         let metadata = root.symlink_metadata(&path).map_err(error)?;
         if metadata.file_type().is_symlink()
             || root.canonicalize(&path).map_err(error)? != Path::new(&path)
@@ -365,13 +520,13 @@ fn recovery_files(root: &Dir, prefix: &str, review: &mut Recovery) -> Result<(),
             );
         }
         if metadata.is_file() {
-            let bytes = read(root, &path, MAX_ARCHIVE_BYTES)?;
-            let total: usize = review.files.iter().map(|r| r.bytes).sum();
-            if total.saturating_add(bytes.len()) > MAX_BUNDLE_BYTES + MAX_ARCHIVE_BYTES {
+            if metadata.len() > *available as u64 {
                 return Err(
                     "Recovery inventory exceeds 96 MiB. Retained data was preserved.".into(),
                 );
             }
+            let bytes = recovery_read(root, &path, MAX_ARCHIVE_BYTES.min(*available))?;
+            *available -= bytes.len();
             review.files.push(Resource {
                 path,
                 bytes: bytes.len(),
@@ -379,7 +534,7 @@ fn recovery_files(root: &Dir, prefix: &str, review: &mut Recovery) -> Result<(),
             });
         } else if metadata.is_dir() {
             review.directories.push(path.clone());
-            recovery_files(root, &path, review)?;
+            recovery_files(root, &path, review, available)?;
         } else {
             return Err(
                 "Recovery inventory contains a special file. Its data was preserved.".into(),

@@ -38,8 +38,8 @@ stale composer selections.
 - Setup terminal and fixture update/removal qualification: implemented. Installed
   third-party setup commands and live-model integration remain unqualified.
 
-Managed portable plugin bundles are separate HC02 work in progress in
-[Settings → Plugins](project-skills.md#ecosystem-bundles--hc02-in-progress).
+Managed portable plugin bundles are documented in
+[Settings → Plugins](project-skills.md#ecosystem-bundles).
 Root `plugin.json` owns portable identity, root `skills/` and `mcp.json`. An inline
 `extensions.com.openai` object replaces the entire legacy OpenAI overlay; when
 absent, `.codex-plugin/plugin.json` supplies the fallback settings. Manifest paths
