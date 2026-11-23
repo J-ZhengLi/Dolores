@@ -385,6 +385,7 @@ pub mod context_recovery;
 #[cfg(test)]
 mod context_recovery_tests;
 pub mod goal;
+pub mod history_import;
 pub mod history_search;
 pub mod planning;
 pub mod plugin_bundles;
@@ -398,6 +399,70 @@ pub mod skill_packages;
 mod task_segment_tests;
 mod task_segments;
 pub trait SessionStore: Send + Sync {
+    fn stage_history_import(
+        &self,
+        _: history_import::Snapshot,
+    ) -> Result<history_import::Batch, String> {
+        Err("History imports are unavailable in this store.".into())
+    }
+    fn history_import(&self, _: &str) -> Result<Option<history_import::Batch>, String> {
+        Err("History imports are unavailable in this store.".into())
+    }
+    fn search_history_imports(
+        &self,
+        _: &history_import::Search,
+    ) -> Result<history_import::SearchPage, String> {
+        Err("History imports are unavailable in this store.".into())
+    }
+    fn publish_history_import(&self, _: &str) -> Result<history_import::Batch, String> {
+        Err("History imports are unavailable in this store.".into())
+    }
+    fn history_import_items(
+        &self,
+        _: &str,
+        _: &str,
+        _: Option<u32>,
+    ) -> Result<history_import::Page, String> {
+        Err("History imports are unavailable in this store.".into())
+    }
+    fn rollback_history_import(&self, _: &str) -> Result<(), String> {
+        Err("History imports are unavailable in this store.".into())
+    }
+    fn export_history_import(&self, _: &str) -> Result<history_import::ExportArchive, String> {
+        Err("History imports are unavailable in this store.".into())
+    }
+    fn history_import_checkpoint(&self, _: u16, _: &str) -> Result<Vec<Vec<u8>>, String> {
+        Err("History import checkpoints are unavailable in this store.".into())
+    }
+    fn append_history_import_checkpoint(
+        &self,
+        _: u16,
+        _: &str,
+        _: usize,
+        _: &[u8],
+    ) -> Result<(), String> {
+        Err("History import checkpoints are unavailable in this store.".into())
+    }
+    fn discard_history_import_checkpoint(&self, _: u16, _: &str) -> Result<(), String> {
+        Err("History import checkpoints are unavailable in this store.".into())
+    }
+    fn preview_history_branch(
+        &self,
+        _: &history_import::Range,
+    ) -> Result<history_import::BranchPreview, String> {
+        Err("History continuation is unavailable in this store.".into())
+    }
+    fn create_history_branch(
+        &self,
+        _: &str,
+        _: &SessionWorkspace,
+        _: &history_import::Branch,
+    ) -> Result<Session, String> {
+        Err("History continuation is unavailable in this store.".into())
+    }
+    fn history_branch(&self, _: &str) -> Result<Option<history_import::Branch>, String> {
+        Ok(None)
+    }
     fn plugin_installation(&self, _: &str) -> Result<Option<plugin_bundles::Installation>, String> {
         Ok(None)
     }

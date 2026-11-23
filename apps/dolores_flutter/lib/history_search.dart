@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'chat.dart';
 import 'help_tip.dart';
+import 'history_import.dart';
 import 'theme.dart';
 
 Future<void> showHistorySearch(BuildContext context, ChatController chat) =>
@@ -137,6 +138,24 @@ class _HistorySearchState extends State<HistorySearch> {
     }
   }
 
+  Future<void> openImports() async {
+    if (opening) return;
+    setState(() => opening = true);
+    try {
+      await widget.chat.checkpointDraft();
+      if (!mounted) return;
+      final session = await showHistoryImports(context, widget.chat);
+      if (session == null || !mounted) return;
+      await widget.chat.refreshConversationList();
+      await widget.chat.navigateConversation(session);
+      if (mounted) Navigator.pop(context);
+    } catch (failure) {
+      if (mounted) setState(() => error = '$failure');
+    } finally {
+      if (mounted) setState(() => opening = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = Palette(Theme.of(context).brightness == Brightness.dark);
@@ -187,6 +206,15 @@ class _HistorySearchState extends State<HistorySearch> {
                 ),
               ),
             ),
+            if (widget.chat.historyImportAvailable)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: opening ? null : openImports,
+                  icon: const Icon(Icons.archive_outlined, size: 17),
+                  label: const Text('Imported history'),
+                ),
+              ),
             if (busy || opening) const LinearProgressIndicator(minHeight: 2),
             if (items.isNotEmpty)
               Flexible(

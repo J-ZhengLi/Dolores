@@ -661,6 +661,30 @@ Use **Older/Newer/Latest** to browse saved chats/messages. Export the complete s
 
 Assistant output stays in the conversation in chronological order, including after context maintenance or reopening. Consecutive tool executions appear as one expandable row until the next assistant output; expand it to inspect individual results. Model-context compaction runs separately and does not collapse the visible conversation. Reading saved transcript data is local and makes no model request. Original saved receipts also remain available to the agent through the deferred history reader when needed.
 
+### Import history
+
+Open **Search conversations** and choose **Imported history**. Choose a DSH session
+ZIP or a Codex rollout JSONL file, then review the source and available resources.
+**Publish history** makes the copy searchable in Imported history. Open a result
+to page through its streams and inspect individual source records. A DSH ZIP
+with an unfamiliar schema can be kept and exported for inspection.
+
+For a running Codex app-server on this computer, choose **Local Codex server**,
+enter its loopback port and select a thread. **Archived threads** changes the
+list. Pause a capture to keep the pages already read. Choose the same server
+and thread to resume, or restart the capture if the source changed. The
+loopback WebSocket transport is experimental. [Codex App Server documentation](https://learn.chatgpt.com/docs/app-server)
+
+Use each item's menu to set the continuation range, then preview the messages
+and omissions. Choose the workspace and Dolores model before **Create
+continuation**. Dolores opens a new chat with an editable draft. The first
+message uses the reviewed connection and model. **Chat details → Imported source**
+shows the original range after reopening the chat.
+
+**Export ZIP** saves the original bytes and any readable event projection to a
+new file. **Remove import** removes Dolores's copy when it has no linked native
+continuation. The original file or Codex thread stays available at its source.
+
 ## Data and portable previews
 
 Windows portable previews require the [Microsoft Visual C++ x64 runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170). Extract all files together and open `dolores_flutter.exe`; moving the EXE alone breaks the app. The ZIP does not include a model or install system dependencies. A checksum detects corruption; an unsigned local preview is not an authenticated public release.

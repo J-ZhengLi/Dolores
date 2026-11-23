@@ -76,6 +76,14 @@ Dolores sends selected context, enabled instructions/memories/skills and approve
 
 Conversations, preferences, source evidence, comparisons and change snapshots are local unencrypted SQLite data. Remembered model/MCP keys use the OS vault, scoped to the data directory. Launch-only keys stay in memory. Exports can retain approved content and evidence: inspect them before sharing.
 
+Imported history and incomplete Codex capture checkpoints are also stored
+locally in SQLite. They can contain opaque source records and attachments from
+the selected export. History import, search and export make no model request.
+Creating a continuation saves an editable draft made from selected user and
+assistant text. Sending it uses the usual Dolores model and tool permissions.
+Review neutral history ZIPs before sharing them because they include the original
+source copy.
+
 Conversation exports also include owned run snapshots and ordered journal
 events, including archived request context and full tool evidence. These can
 contain supplied project/skill instructions, command arguments and approved

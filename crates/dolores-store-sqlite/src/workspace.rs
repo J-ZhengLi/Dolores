@@ -2,6 +2,48 @@ use super::{now, storage_error, SqliteStore};
 use dolores_core::{Project, Session, SessionWorkspace, WorkspaceKind};
 use rusqlite::{params, OptionalExtension};
 
+pub(super) fn workspace_kind(workspace: &SessionWorkspace) -> Result<&'static str, String> {
+    if (workspace.kind == WorkspaceKind::Side) != workspace.root.is_none() {
+        return Err("Invalid working folder.".into());
+    }
+    Ok(match workspace.kind {
+        WorkspaceKind::Project => "project",
+        WorkspaceKind::Temporary => "temporary",
+        WorkspaceKind::Side => "side",
+    })
+}
+
+pub(super) fn insert_session(
+    tx: &rusqlite::Transaction<'_>,
+    session: &Session,
+    workspace: &SessionWorkspace,
+) -> Result<(), String> {
+    let kind = workspace_kind(workspace)?;
+    tx.execute(
+        "INSERT INTO sessions(id,title,updated_at) VALUES(?1,?2,?3)",
+        params![session.id, session.title, session.updated_at],
+    )
+    .map_err(storage_error)?;
+    tx.execute(
+        "INSERT INTO session_workspaces(session_id,kind,root) VALUES(?1,?2,?3)",
+        params![session.id, kind, workspace.root],
+    )
+    .map_err(storage_error)?;
+    if workspace.kind == WorkspaceKind::Project {
+        let root = workspace
+            .root
+            .as_deref()
+            .ok_or("Choose a project folder.")?;
+        let name = std::path::Path::new(root)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(root);
+        tx.execute("INSERT INTO projects(root,name,updated_at) VALUES(?1,?2,?3) ON CONFLICT(root) DO UPDATE SET updated_at=excluded.updated_at", params![root,name,session.updated_at]).map_err(storage_error)?;
+    }
+    Ok(())
+}
+
 impl SqliteStore {
     pub(super) fn read_workspace(&self, id: &str) -> Result<SessionWorkspace, String> {
         let connection = self.lock()?;
@@ -67,14 +109,7 @@ impl SqliteStore {
         workspace: &SessionWorkspace,
         excluded: Option<&[String]>,
     ) -> Result<Session, String> {
-        let kind = match workspace.kind {
-            WorkspaceKind::Project => "project",
-            WorkspaceKind::Temporary => "temporary",
-            WorkspaceKind::Side => "side",
-        };
-        if (workspace.kind == WorkspaceKind::Side) != workspace.root.is_none() {
-            return Err("Invalid working folder.".into());
-        }
+        let kind = workspace_kind(workspace)?;
         let title = match workspace.kind {
             WorkspaceKind::Project => "New project chat",
             WorkspaceKind::Temporary => "Temporary chat",
@@ -129,25 +164,7 @@ impl SqliteStore {
                 }
             }
         }
-        tx.execute(
-            "INSERT INTO sessions(id,title,updated_at) VALUES(?1,?2,?3)",
-            params![id, title, session.updated_at],
-        )
-        .map_err(storage_error)?;
-        tx.execute(
-            "INSERT INTO session_workspaces(session_id,kind,root) VALUES(?1,?2,?3)",
-            params![id, kind, workspace.root],
-        )
-        .map_err(storage_error)?;
-        if workspace.kind == WorkspaceKind::Project {
-            let root = workspace.root.as_ref().unwrap();
-            let name = std::path::Path::new(root)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(root);
-            tx.execute("INSERT INTO projects(root,name,updated_at) VALUES(?1,?2,?3) ON CONFLICT(root) DO UPDATE SET updated_at=excluded.updated_at", params![root,name,session.updated_at]).map_err(storage_error)?;
-        }
+        insert_session(&tx, &session, workspace)?;
         tx.commit().map_err(storage_error)?;
         Ok(session)
     }

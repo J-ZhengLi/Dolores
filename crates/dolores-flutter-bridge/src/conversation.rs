@@ -268,6 +268,8 @@ impl Engine {
             if o.state != "claimed" || o.snapshot.prompt != input {
                 return Err("Scheduled run snapshot changed. Refresh Scheduled.".into());
             }
+        } else if observation_model.is_none() {
+            self.verify_import_model(session.as_deref().unwrap())?;
         }
         let mut effective = if let Some(o) = &scheduled {
             o.snapshot.effective.clone()

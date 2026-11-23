@@ -4,9 +4,9 @@ use dolores_core::{SessionWorkspace, WorkspaceKind};
 use rusqlite::{named_params, OptionalExtension, TransactionBehavior};
 use std::time::{Duration, Instant};
 
-struct Budget<'a>(&'a Connection);
+pub(super) struct Budget<'a>(&'a Connection);
 impl<'a> Budget<'a> {
-    fn new(c: &'a Connection, limit: Duration) -> Self {
+    pub(super) fn new(c: &'a Connection, limit: Duration) -> Self {
         let started = Instant::now();
         c.progress_handler(
             if limit.is_zero() { 1 } else { 1000 },

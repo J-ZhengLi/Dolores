@@ -196,6 +196,30 @@ permissions, credentials or hidden provider state. Neutral export is in scope;
 lossless reverse-native import and live bidirectional sync are not first-release
 claims.
 
+SQLite schema 61 stores immutable snapshots keyed by reader format and source
+digest. Each snapshot retains original bytes, normalized per-stream item IDs,
+links and resource availability. Preview commits the copy without adding it to
+search. Publish indexes user, assistant and tool text in the same transaction
+that makes the copy visible. The native session store only receives a draft when
+the user creates a continuation. The branch link protects its snapshot from
+removal.
+
+The file readers accept canonical DSH v4 session ZIPs and Codex rollout JSONL
+with session metadata. A DSH archive can expand to at most 128 MiB and may
+contain up to 4,096 entries. Files are inspected in memory and never extracted
+to their source paths. Source snapshots are capped at 64 MiB and 50,000
+projected records. An unsupported DSH schema retains the original archive
+with a diagnostic.
+
+The Codex v2 client connects to an existing local app-server over a loopback
+WebSocket. The client lists threads from the state DB, reads source metadata,
+then pages turns and items for the selected thread. Legacy turns require the
+full item view. The client stores complete response pages as checkpoints and
+resumes only after verifying the source anchor. Partial captures stay outside
+the searchable archive. Pause, restart and process exit preserve prior saved
+snapshots. The source API supplies opaque cursors, and the reader stops at
+repeated cursors, changed metadata, request limits or the capture deadline.
+
 Dolores retains ordinary navigation/chat/composer/history and reachable Stop.
 Embedded React panels/renderers use a versioned authenticated bridge bound to
 their installation/session; stale pages cannot act on a newly selected chat.

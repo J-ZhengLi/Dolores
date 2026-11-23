@@ -39,7 +39,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const SCHEMA_VERSION: i64 = 60;
+pub const SCHEMA_VERSION: i64 = 61;
 pub struct SqliteStore {
     connection: Mutex<Connection>,
 }
@@ -57,6 +57,7 @@ mod experience;
 #[cfg(test)]
 mod export_evidence_tests;
 mod history_evidence;
+mod history_import;
 mod history_search;
 #[cfg(test)]
 mod history_search_tests;
@@ -354,6 +355,9 @@ impl SqliteStore {
         if version < 60 {
             plugin_state::migrate(&connection)?;
         }
+        if version < 61 {
+            history_import::migrate(&connection)?;
+        }
         Ok(Self {
             connection: Mutex::new(connection),
         })
@@ -364,6 +368,83 @@ impl SqliteStore {
 }
 
 impl SessionStore for SqliteStore {
+    fn stage_history_import(
+        &self,
+        snapshot: dolores_core::history_import::Snapshot,
+    ) -> Result<dolores_core::history_import::Batch, String> {
+        history_import::stage(self, snapshot)
+    }
+    fn history_import(
+        &self,
+        id: &str,
+    ) -> Result<Option<dolores_core::history_import::Batch>, String> {
+        history_import::get(self, id)
+    }
+    fn search_history_imports(
+        &self,
+        query: &dolores_core::history_import::Search,
+    ) -> Result<dolores_core::history_import::SearchPage, String> {
+        history_import::search(self, query)
+    }
+    fn publish_history_import(
+        &self,
+        id: &str,
+    ) -> Result<dolores_core::history_import::Batch, String> {
+        history_import::publish(self, id)
+    }
+    fn history_import_items(
+        &self,
+        id: &str,
+        stream: &str,
+        after: Option<u32>,
+    ) -> Result<dolores_core::history_import::Page, String> {
+        history_import::page(self, id, stream, after)
+    }
+    fn rollback_history_import(&self, id: &str) -> Result<(), String> {
+        history_import::rollback(self, id)
+    }
+    fn export_history_import(
+        &self,
+        id: &str,
+    ) -> Result<dolores_core::history_import::ExportArchive, String> {
+        history_import::export(self, id)
+    }
+    fn history_import_checkpoint(&self, port: u16, thread: &str) -> Result<Vec<Vec<u8>>, String> {
+        history_import::checkpoint(self, port, thread)
+    }
+    fn append_history_import_checkpoint(
+        &self,
+        port: u16,
+        thread: &str,
+        position: usize,
+        frame: &[u8],
+    ) -> Result<(), String> {
+        history_import::checkpoint_append(self, port, thread, position, frame)
+    }
+    fn discard_history_import_checkpoint(&self, port: u16, thread: &str) -> Result<(), String> {
+        history_import::checkpoint_discard(self, port, thread)
+    }
+    fn preview_history_branch(
+        &self,
+        range: &dolores_core::history_import::Range,
+    ) -> Result<dolores_core::history_import::BranchPreview, String> {
+        history_import::preview(self, range)
+    }
+    fn create_history_branch(
+        &self,
+        id: &str,
+        workspace: &dolores_core::SessionWorkspace,
+        branch: &dolores_core::history_import::Branch,
+    ) -> Result<Session, String> {
+        history_import::create_branch(self, id, workspace, branch)
+    }
+    fn history_branch(
+        &self,
+        id: &str,
+    ) -> Result<Option<dolores_core::history_import::Branch>, String> {
+        history_import::branch(self, id)
+    }
+
     fn plugin_installation(
         &self,
         id: &str,

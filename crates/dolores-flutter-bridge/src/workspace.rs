@@ -54,36 +54,7 @@ impl Engine {
         excluded: Option<&[String]>,
     ) -> Result<Value, String> {
         let id = uuid::Uuid::new_v4().to_string();
-        let mut created_folder = None;
-        let root = match kind {
-            WorkspaceKind::Project => {
-                Some(canonical_folder(&path.ok_or("Choose a project folder.")?)?)
-            }
-            WorkspaceKind::Temporary => {
-                if path.is_some() {
-                    return Err("Temporary chats choose their own working folder.".into());
-                }
-                let base = self
-                    .workspace_directory
-                    .as_ref()
-                    .ok_or("Temporary working folders are unavailable.")?;
-                std::fs::create_dir_all(base)
-                    .map_err(|_| "Could not create a temporary working folder.")?;
-                let folder = base.join(&id);
-                std::fs::create_dir(&folder)
-                    .map_err(|_| "Could not create a temporary working folder.")?;
-                let root = canonical_folder(&folder)?;
-                created_folder = Some(folder);
-                Some(root)
-            }
-            WorkspaceKind::Side => {
-                if path.is_some() {
-                    return Err("Side chats do not use a working folder.".into());
-                }
-                None
-            }
-        };
-        let workspace = SessionWorkspace { kind, root };
+        let (workspace, created_folder) = self.prepare_working_folder(&id, kind, path)?;
         let result = match excluded {
             Some(excluded) => self
                 .store
@@ -101,13 +72,52 @@ impl Engine {
                 Ok(json!({"session":session,"workspace":workspace}))
             }
             Err(error) => {
-                // Only our just-created, empty folder. Never recursively delete workspace data.
                 if let Some(folder) = created_folder {
                     let _ = std::fs::remove_dir(folder);
                 }
                 Err(error)
             }
         }
+    }
+
+    pub(super) fn prepare_working_folder(
+        &self,
+        id: &str,
+        kind: WorkspaceKind,
+        path: Option<PathBuf>,
+    ) -> Result<(SessionWorkspace, Option<PathBuf>), String> {
+        let mut created_folder = None;
+        let root = match kind {
+            WorkspaceKind::Project => {
+                Some(canonical_folder(&path.ok_or("Choose a project folder.")?)?)
+            }
+            WorkspaceKind::Temporary => {
+                if path.is_some() {
+                    return Err("Temporary chats choose their own working folder.".into());
+                }
+                let base = self
+                    .workspace_directory
+                    .as_ref()
+                    .ok_or("Temporary working folders are unavailable.")?;
+                std::fs::create_dir_all(base)
+                    .map_err(|_| "Could not create a temporary working folder.")?;
+                let folder = base.join(id);
+                std::fs::create_dir(&folder)
+                    .map_err(|_| "Could not create a temporary working folder.")?;
+                let root = canonical_folder(&folder).inspect_err(|_| {
+                    let _ = std::fs::remove_dir(&folder);
+                })?;
+                created_folder = Some(folder);
+                Some(root)
+            }
+            WorkspaceKind::Side => {
+                if path.is_some() {
+                    return Err("Side chats do not use a working folder.".into());
+                }
+                None
+            }
+        };
+        Ok((SessionWorkspace { kind, root }, created_folder))
     }
 }
 

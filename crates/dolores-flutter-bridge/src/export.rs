@@ -1,5 +1,6 @@
 use dolores_core::{ExportFormat, SessionStore, SkillDocument};
 use std::{
+    fs::File,
     io::{BufWriter, Write},
     path::Path,
 };
@@ -14,6 +15,21 @@ pub(super) fn save(
         ExportFormat::Markdown => "md",
         ExportFormat::Json => "json",
     };
+    save_atomic(path, extension, |file| {
+        let mut writer = BufWriter::new(file);
+        let count = store.export_conversation(session, format, &mut writer)?;
+        writer
+            .flush()
+            .map_err(|_| "Could not finish the export file.")?;
+        Ok(count)
+    })
+}
+
+pub(super) fn save_atomic<T>(
+    path: &Path,
+    extension: &str,
+    write: impl FnOnce(&mut File) -> Result<T, String>,
+) -> Result<T, String> {
     if !path.is_absolute()
         || path
             .extension()
@@ -32,14 +48,7 @@ pub(super) fn save(
     let parent = path.parent().ok_or("Choose an export folder.")?;
     let mut temporary =
         tempfile::NamedTempFile::new_in(parent).map_err(|_| "Could not create the export file.")?;
-    let count = {
-        let mut writer = BufWriter::new(temporary.as_file_mut());
-        let count = store.export_conversation(session, format, &mut writer)?;
-        writer
-            .flush()
-            .map_err(|_| "Could not finish the export file.")?;
-        count
-    };
+    let value = write(temporary.as_file_mut())?;
     temporary
         .as_file()
         .sync_all()
@@ -47,7 +56,7 @@ pub(super) fn save(
     temporary
         .persist_noclobber(path)
         .map_err(|_| "Could not save the export. Choose a new filename in a writable folder.")?;
-    Ok(count)
+    Ok(value)
 }
 
 pub(super) fn save_skill(document: &SkillDocument, path: &Path) -> Result<usize, String> {

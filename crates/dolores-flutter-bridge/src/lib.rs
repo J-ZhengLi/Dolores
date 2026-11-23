@@ -52,6 +52,7 @@ mod export;
 mod git_process;
 mod goals;
 mod harness_repair;
+mod history_import;
 mod history_search;
 mod instructions;
 mod introspection;
@@ -191,6 +192,7 @@ struct Engine {
     instruction_review: Mutex<Option<instructions::PendingInstructions>>,
     skill_review: Mutex<Option<skills::SkillReview>>,
     package_review: Mutex<Option<skill_packages::Review>>,
+    history_capture: Mutex<Option<history_import::CaptureJob>>,
     plugin_management: Arc<Mutex<plugin_bundles::host::State>>,
     #[cfg(windows)]
     dsh_runtime: Option<PathBuf>,
@@ -303,6 +305,9 @@ enum Command {
     },
     History {
         request: history_search::Request,
+    },
+    HistoryImport {
+        request: history_import::Request,
     },
     PromptBranch {
         session: String,
@@ -1121,6 +1126,7 @@ impl Engine {
             instruction_review: Mutex::new(None),
             skill_review: Mutex::new(None),
             package_review: Mutex::new(None),
+            history_capture: Mutex::new(None),
             plugin_management: Arc::new(Mutex::new(Default::default())),
             #[cfg(windows)]
             dsh_runtime: None,
@@ -1262,6 +1268,7 @@ impl Engine {
                 }
                 drop(active);return self.history_call(request);
             },
+            Command::HistoryImport{request}=>{drop(active);return self.history_import_call(request);},
             Command::Worktrees {session,request}=>return self.worktree_call(&session,request,&active),
             Command::PromptBranch {session,request}=>return self.prompt_branch_call(&session,request,&active),
             Command::SessionControl {session,request}=>{drop(active);return self.command_session_call(&session,request);},
@@ -1450,6 +1457,7 @@ impl Engine {
             }
             Command::Shutdown => {
                 self.plugin_management.lock().unwrap_or_else(|e|e.into_inner()).cancel();
+                self.pause_history_capture();
                 if let Ok(setup)=self.browser_setup.lock() {setup.cancel.cancel();}
                 self.companion.stop();
                 self.memory_maintenance.stop(true);
@@ -1962,7 +1970,7 @@ impl Engine {
                     .map_err(|_| "Connection unavailable.")?;
                 let page = self.session_page(None, false)?;
                 Ok(
-                    json!({"nativeStartup":self.native_startup.is_some(),"appearance":self.store.appearance()?,"reduceMotion":self.store.experimental_preferences().map(|p|p.reduce_motion).unwrap_or(true),"durableDrafts":true,"taskSegments":true,"sideConversations":true,"promptBranches":true,"historySearch":true,"attention":true,"instructionQueue":true,"commandPicker":true,"commandSessions":cfg!(windows),"worktrees":cfg!(windows),"goals":true,"planning":true,"attachments":true,"imageModels":self.store.image_models(&self.store.preferences()?.base_url)?,"sessions":page["items"],"sessionPage":page,"projects":self.store.projects()?,"preferences":self.store.preferences()?,"requestSettings":self.store.effective_request_settings(&self.store.preferences()?)?,"defaultRequestSettings":self.store.request_settings()?,"modelRequestSettings":self.store.model_request_settings(&self.store.preferences()?.base_url)?,"enabledModels":connection.model_choices()?,"modelContexts":connection.model_contexts()?,"configured":connection.provider.is_some(),"rememberConnection":connection.remembered,"hasSavedKey":connection.has_key,"connectionWarning":connection.warning,"plugins":[self.store.descriptor(), connection.descriptor()]}),
+                    json!({"nativeStartup":self.native_startup.is_some(),"appearance":self.store.appearance()?,"reduceMotion":self.store.experimental_preferences().map(|p|p.reduce_motion).unwrap_or(true),"durableDrafts":true,"taskSegments":true,"sideConversations":true,"promptBranches":true,"historySearch":true,"historyImport":true,"attention":true,"instructionQueue":true,"commandPicker":true,"commandSessions":cfg!(windows),"worktrees":cfg!(windows),"goals":true,"planning":true,"attachments":true,"imageModels":self.store.image_models(&self.store.preferences()?.base_url)?,"sessions":page["items"],"sessionPage":page,"projects":self.store.projects()?,"preferences":self.store.preferences()?,"requestSettings":self.store.effective_request_settings(&self.store.preferences()?)?,"defaultRequestSettings":self.store.request_settings()?,"modelRequestSettings":self.store.model_request_settings(&self.store.preferences()?.base_url)?,"enabledModels":connection.model_choices()?,"modelContexts":connection.model_contexts()?,"configured":connection.provider.is_some(),"rememberConnection":connection.remembered,"hasSavedKey":connection.has_key,"connectionWarning":connection.warning,"plugins":[self.store.descriptor(), connection.descriptor()]}),
                 )
             }
             Command::OpenSession {

@@ -243,11 +243,18 @@ class ContextHome extends StatefulWidget {
 
 class _ContextHomeState extends State<ContextHome> {
   Map<String, dynamic>? report;
+  Future<dynamic>? importedSource;
   bool pending = false;
   String? error;
   @override
   void initState() {
     super.initState();
+    if (widget.chat.historyImportAvailable && widget.chat.session != null) {
+      importedSource = widget.chat.bridge.call({
+        'command': 'historyImport',
+        'request': {'action': 'branchInfo', 'session': widget.chat.session},
+      });
+    }
     widget.chat.addListener(activeChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) load();
@@ -351,6 +358,49 @@ class _ContextHomeState extends State<ContextHome> {
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxHeight: 60),
                   child: SingleChildScrollView(child: Text(error!)),
+                ),
+              if (importedSource != null)
+                FutureBuilder<dynamic>(
+                  future: importedSource,
+                  builder: (context, snapshot) {
+                    final link = snapshot.data;
+                    if (link is! Map) return const SizedBox.shrink();
+                    final preview = link['preview'] as Map;
+                    final range = preview['range'] as Map;
+                    return TextButton.icon(
+                      icon: const Icon(Icons.archive_outlined, size: 17),
+                      label: const Text('Imported source'),
+                      onPressed: () => showDialog<void>(
+                        context: context,
+                        builder: (context) => AlertDialog(
+                          title: const Text('Imported source'),
+                          content: SingleChildScrollView(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '${range['stream']} · items ${(range['from'] as int) + 1}–${(range['through'] as int) + 1}',
+                                ),
+                                Text('First message model · ${link['model']}'),
+                                Text(
+                                  '${preview['included']} messages included · ${preview['omittedEvidence']} evidence items left in the archive',
+                                ),
+                                const SizedBox(height: 8),
+                                SelectableText('${preview['sourceDigest']}'),
+                              ],
+                            ),
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(context),
+                              child: const Text('Close'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
                 ),
             ],
           ),

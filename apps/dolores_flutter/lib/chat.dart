@@ -105,6 +105,7 @@ class ChatController extends ChangeNotifier {
   bool sideConversationsAvailable = false;
   bool promptBranchesAvailable = false;
   bool historySearchAvailable = false;
+  bool historyImportAvailable = false;
   bool attentionAvailable = false;
   Map<String, dynamic>? promptBranch;
   String? promptBranchError;
@@ -1392,6 +1393,7 @@ class ChatController extends ChangeNotifier {
     sideConversationsAvailable = state['sideConversations'] == true;
     promptBranchesAvailable = state['promptBranches'] == true;
     historySearchAvailable = state['historySearch'] == true;
+    historyImportAvailable = state['historyImport'] == true;
     attentionAvailable = state['attention'] == true;
     goalsAvailable = state['goals'] == true;
     planningAvailable = state['planning'] == true;

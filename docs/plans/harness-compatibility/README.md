@@ -17,8 +17,8 @@ instructions for recreating public fixtures. The table below owns current status
 | [HC00](hc00.md) | Frozen contracts and executable feasibility probes | None | Complete; production integration is separate | `6298eb2` |
 | [HC01](hc01.md) | Channel-neutral native conversation lifecycle | HC00 | Complete; real channel/delivery qualification remains separate | `a6fa3e6` |
 | [HC02](hc02.md) | Plugin bundles and portable Codex skills | HC00 | Complete for the declared Windows and fixture matrix | `6f9c406` |
-| [HC03](hc03.md) | DSH host, native AgentFactory and core service APIs | HC01, HC02 | Complete for the declared Windows runtime and fixture matrix | — |
-| [HC04](hc04.md) | Source-preserving history import and native continuation | HC01 | Planned | — |
+| [HC03](hc03.md) | DSH host, native AgentFactory and core service APIs | HC01, HC02 | Complete for the declared Windows runtime and fixture matrix | `e589f1d` |
+| [HC04](hc04.md) | Source-preserving history import and native continuation | HC01 | Complete for the declared readers and Windows fixture journey | This batch commit |
 | [HC05](hc05.md) | IM delivery, shared learning and native companionship | HC03 | Planned | — |
 | [HC06](hc06.md) | Generic web plugin surfaces and GenUI | HC03 | Planned | — |
 | [HC07](hc07.md) | Advanced workflows and broader unchanged-plugin coverage | HC03, HC05, HC06 | Planned | — |
