@@ -4,7 +4,7 @@ use dolores_core::{
 };
 use sha2::{Digest, Sha256};
 
-fn fixture() -> (tempfile::TempDir, SqliteStore, Lease, RunSnapshot) {
+pub(super) fn fixture() -> (tempfile::TempDir, SqliteStore, Lease, RunSnapshot) {
     let dir = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(&dir.path().join("conversation.db")).unwrap();
     store.create("chat").unwrap();
@@ -49,6 +49,8 @@ fn fixture() -> (tempfile::TempDir, SqliteStore, Lease, RunSnapshot) {
         input_key: "input-1".into(),
         payload_digest: format!("sha256:{:x}", Sha256::digest(run.input.as_bytes())),
         binding_revision: None,
+        plugin_event: None,
+        plugin_inputs: vec![],
     };
     (dir, store, lease, run)
 }

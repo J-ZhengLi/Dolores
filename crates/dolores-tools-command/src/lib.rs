@@ -20,6 +20,8 @@ use tokio_util::sync::CancellationToken;
 /// or persistent worker; callers own cancellation and bounded protocol I/O.
 pub mod process {
     pub use crate::platform::{read_available, spawn_stdio, Running};
+    #[cfg(windows)]
+    pub use crate::windows::spawn_capped_stdio;
     pub fn environment() -> Vec<(String, String)> {
         super::environment()
     }

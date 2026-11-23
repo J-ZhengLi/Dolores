@@ -97,8 +97,9 @@ to edit every listed file in every batch.
 
 HC00's [protocol](harness-compatibility-protocol.md) freezes version-1 field/state
 schemas and initial capacities for these records. Native conversation ownership
-is implemented; plugin transport, import and delivery wiring remain pending.
-Existing native tables remain backward readable.
+and the initial Windows DSH services are implemented. Additional DSH APIs,
+history import and delivery wiring are planned. Existing native tables remain
+backward readable.
 
 | Record | Required meaning |
 | --- | --- |

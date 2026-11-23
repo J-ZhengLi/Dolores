@@ -28,8 +28,11 @@ also be deleted. UAC using another account applies to that account's data.
 The installer makes no claim to erase all traces or securely overwrite files.
 
 Windows assembly retains the portable ZIP as an **internal verified payload**.
-It reuses the existing exact runtime allowlist, x64 checks, path/privacy scan,
-dependency notices and per-file hashes. The installer verifies it again before
+It checks the base runtime allowlist, x64 binaries, safe paths, build privacy,
+dependency notices and per-file hashes. A runtime-enabled build also includes the
+exact `dsh-runtime/` subtree. Its staging inventory binds the pinned Node
+executable and license, checked-out DSH sources, locked dependencies and notices
+to the package audit. The installer verifies the archive again before
 staging and compilation. Only the EXE and its checksum are exposed as release
 assets; staging/source-machine folders are excluded. Missing compiler, damaged
 archive, wrong version and existing output directories refuse without replacing
@@ -37,13 +40,17 @@ earlier artifacts. Build with `desktop.py build` first; `setup-inno.py` installs
 the hash-pinned build-only compiler under ignored output.
 
 ```text
-python scripts/desktop.py build
+python scripts/desktop.py build --dsh-runtime <verified-staged-dsh-runtime>
 python scripts/package-windows.py --stage-runtime <fresh-absolute-runtime-directory>
 python scripts/collect-windows-notices.py --bundle <runtime-directory> --flutter-sdk <sdk> --directory <fresh-notices-directory>
 python scripts/package-windows.py --bundle <runtime-directory> --notices <notices-directory> --directory <fresh-package-directory>
 python scripts/setup-inno.py
 python scripts/installer.py windows --archive <verified-payload.zip> --directory <fresh-absolute-output-directory>
 ```
+
+The release workflow stages the [pinned DSH runtime](../../adapters/dsh/README.md)
+before the desktop build. For a base-only package, build without
+`--dsh-runtime` and use the same staging and verification commands.
 
 For experimental macOS/Linux packaging, run a normal `desktop.py build` on that
 native host, collect platform/runtime-bound notices with
@@ -59,6 +66,7 @@ remain in filenames; native package metadata uses OS-compatible version formats.
 `test-installer-native.py --archive <verified-payload.zip> --directory <fresh-dir>`
 compiles a diagnostic installer with a unique application ID/shortcut and a fixed
 synthetic data folder. It exercises actual current-user install/uninstall,
+checks the installed payload's sizes and SHA-256 hashes against the ZIP,
 silent retention, held-lock/junction refusal and explicit fixture-only removal
 recovery. The fixture purge switch is absent from production compilation. It
 never launches the app or uses the normal data folder. This is lifecycle/safety

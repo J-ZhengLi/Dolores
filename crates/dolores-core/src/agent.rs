@@ -579,6 +579,58 @@ pub async fn run_agent_with_shared_budget(
     shared: Arc<crate::SharedTaskBudget>,
     child: bool,
 ) -> Result<AgentReply, String> {
+    run_agent_with_step_prompt(
+        provider, context, plugins, approval, events, cancel, budget, shared, child, None,
+    )
+    .await
+}
+
+/// Ephemeral additions to the current request. Native history and authority stay
+/// in the caller's context, and tool declarations remain independently owned.
+pub struct PromptContribution {
+    pub system: String,
+    pub context: String,
+    pub tools: Vec<Arc<dyn ToolPlugin>>,
+}
+
+impl PromptContribution {
+    pub fn apply_system(&self, system: &mut String) {
+        if !self.system.is_empty() {
+            system.push_str("\n\n");
+            system.push_str(&self.system);
+        }
+    }
+
+    pub fn apply_context(&self, user: &mut String) {
+        if !self.context.is_empty() {
+            user.insert_str(0, &self.context);
+        }
+    }
+}
+
+#[async_trait]
+pub trait StepPrompt: Send + Sync {
+    fn check(&self) -> Result<(), String>;
+    async fn prepare(
+        &self,
+        number: usize,
+        cancel: CancellationToken,
+    ) -> Result<PromptContribution, String>;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_agent_with_step_prompt(
+    provider: &dyn ModelProvider,
+    context: Vec<Message>,
+    plugins: &[Arc<dyn ToolPlugin>],
+    approval: &dyn ToolApproval,
+    events: mpsc::Sender<AgentEvent>,
+    cancel: CancellationToken,
+    budget: crate::TaskBudget,
+    shared: Arc<crate::SharedTaskBudget>,
+    child: bool,
+    step_prompt: Option<&dyn StepPrompt>,
+) -> Result<AgentReply, String> {
     budget.validate()?;
     if context.is_empty() {
         return Err("Tool context is empty.".into());
@@ -698,7 +750,7 @@ pub async fn run_agent_with_shared_budget(
         return Err("Selected screenshot exceeds this model's context allowance. Choose a larger-context image model or compact/start a fresh chat; your screenshot and draft remain. Nothing was sent.".into());
     }
     for number in 1..=model_limit {
-        let specs = catalogue.specs();
+        let mut specs = catalogue.specs();
         let guidance = prepare_external_tool_context(
             vec![
                 Message {
@@ -867,6 +919,39 @@ pub async fn run_agent_with_shared_budget(
             runtime_status.push_str(&crate::context_recovery::capacity_notice(&capacity));
         }
         let mut request_messages = crate::agent_projection::project(&messages, &protected_evidence);
+        let mut step_tools = vec![];
+        if let Some(prompt) = step_prompt {
+            let contribution = tokio::select! { biased;
+                _ = cancel.cancelled() => return Err("Response stopped.".into()),
+                result = prompt.prepare(number, cancel.clone()) => match result {
+                    Ok(contribution) => contribution,
+                    Err(error) if summary.model_calls > 0 => {
+                        return Ok(checkpoint_reply(summary,&format!("{error} Completed work is saved. Review the plugin before continuing.")));
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
+            contribution.apply_system(&mut request_messages[0].content);
+            let user = request_messages
+                .iter_mut()
+                .rfind(|message| message.role == "user")
+                .ok_or("Prompt contributions need an active user message.")?;
+            contribution.apply_context(&mut user.content);
+            step_tools = contribution
+                .tools
+                .into_iter()
+                .map(|tool| (tool.spec(), tool))
+                .collect();
+            let mut step_names = HashSet::new();
+            if registered_specs.len() + step_tools.len() > MAX_REGISTERED_TOOLS
+                || step_tools.iter().any(|(spec, _)| {
+                    names.contains(&spec.name) || !step_names.insert(spec.name.as_str())
+                })
+            {
+                return Ok(checkpoint_reply(summary, "Step tool registration is invalid. Review the installed tools before continuing."));
+            }
+            specs.extend(step_tools.iter().map(|(spec, _)| spec.clone()));
+        }
         // Put changing runtime state after stable history, without synthetic user input.
         if number > 1 {
             request_messages.push(AgentMessage {
@@ -940,6 +1025,9 @@ pub async fn run_agent_with_shared_budget(
         }
         let mut streamed = String::new();
         let diagnostics = StreamDiagnostics::default();
+        if let Some(prompt) = step_prompt {
+            prompt.check()?;
+        }
         let turn = {
             let request = async {
                 if buffered_responses {
@@ -1332,7 +1420,9 @@ pub async fn run_agent_with_shared_budget(
             if !ids.insert(call.id.clone()) {
                 return Err("Model reused a tool call ID.".into());
             }
-            if !names.contains(&call.name) {
+            if !names.contains(&call.name)
+                && !step_tools.iter().any(|(spec, _)| spec.name == call.name)
+            {
                 return Err("Model requested an unavailable tool.".into());
             }
         }
@@ -1353,6 +1443,11 @@ pub async fn run_agent_with_shared_budget(
             call_id: None,
         });
         for call in turn.calls {
+            if let Some(prompt) = step_prompt {
+                if let Err(error) = prompt.check() {
+                    return Ok(checkpoint_reply(summary, &error));
+                }
+            }
             if failures.repeats_failure(&call) {
                 return Ok(no_progress_reply(summary));
             }
@@ -1396,11 +1491,20 @@ pub async fn run_agent_with_shared_budget(
                 }
                 continue;
             }
-            catalogue.activate(&call.name);
-            let plugin = &plugins[registered_specs
-                .iter()
-                .position(|s| s.name == call.name)
-                .unwrap()];
+            let (plugin, external) =
+                match step_tools.iter().find(|(spec, _)| spec.name == call.name) {
+                    Some((_, tool)) => (tool, true),
+                    None => {
+                        catalogue.activate(&call.name);
+                        (
+                            &plugins[registered_specs
+                                .iter()
+                                .position(|s| s.name == call.name)
+                                .unwrap()],
+                            false,
+                        )
+                    }
+                };
             let prepare_plugin = plugin.clone();
             let prepare_call = call.clone();
             let prepare_cancel = cancel.clone();
@@ -1421,7 +1525,9 @@ pub async fn run_agent_with_shared_budget(
             let mut mcp = None;
             let (target, status, content) = match prepared {
                 Err(error) => (
-                    if call.name.starts_with("mcp_tool_") {
+                    if external {
+                        "Invalid or unavailable extension tool".into()
+                    } else if call.name.starts_with("mcp_tool_") {
                         "Invalid or unavailable MCP tool".into()
                     } else if matches!(call.name.as_str(), "run_command" | "command_session") {
                         "Invalid or unavailable command".into()
@@ -1445,7 +1551,7 @@ pub async fn run_agent_with_shared_budget(
                         "Invalid or unavailable path".into()
                     },
                     "blocked",
-                    if error.starts_with("Applicable guidance needs loading.")
+                    if external || error.starts_with("Applicable guidance needs loading.")
                         || error.starts_with("Codex hook blocked")
                         || call.name == "codex_mcp"
                         || matches!(
@@ -1525,7 +1631,7 @@ pub async fn run_agent_with_shared_budget(
                                     32 * 1024
                                 } else if request.name == "goal_progress" {
                                     8192
-                                } else if matches!(
+                                } else if external || matches!(
                                     request.name.as_str(),
                                     "delegate_tasks"
                                         | "request_user_input"
@@ -1613,7 +1719,11 @@ pub async fn run_agent_with_shared_budget(
                     {
                         plugin.discard(&request);
                         denied.insert(denial);
-                        (request.target, "denied", "User denied this tool request. Do not retry it without a new user request.".into())
+                        (request.target, "denied", if external {
+                            "Native approval did not permit this extension tool request. Inspect its run receipt before retrying."
+                        } else {
+                            "User denied this tool request. Do not retry it without a new user request."
+                        }.into())
                     } else {
                         approval.recheck(&request, cancel.clone()).await?;
                         if approval.steering_pending()? {
@@ -1639,7 +1749,9 @@ pub async fn run_agent_with_shared_budget(
                             Err(error) => (
                                 request.target,
                                 "error",
-                                if request.name.starts_with("mcp_tool_") {
+                                if external {
+                                    error
+                                } else if request.name.starts_with("mcp_tool_") {
                                     match error.as_str() {
                                         "Reviewed MCP tool metadata changed. Inspect and review the server again." |
                                         "MCP launch files changed. Inspect and review the server again." |
@@ -1712,11 +1824,7 @@ pub async fn run_agent_with_shared_budget(
                 return Err("Tool result exceeds the limit.".into());
             }
             let parts = if matches!(status, "completed" | "read") {
-                plugins
-                    .iter()
-                    .find(|p| p.spec().name == call.name)
-                    .map(|p| p.image_results())
-                    .unwrap_or_default()
+                plugin.image_results()
             } else {
                 vec![]
             };

@@ -74,6 +74,77 @@ fn bump(c: &Connection, s: &str, state: &TaskInputs) -> Result<(), String> {
     c.execute("INSERT INTO task_input_state VALUES(?1,?2,?3,?4) ON CONFLICT(session) DO UPDATE SET revision=excluded.revision,suspended=excluded.suspended,recovery=excluded.recovery",params![s,revision,state.suspended,state.recovery_required]).map_err(storage_error)?;
     Ok(())
 }
+fn next_position(c: &Connection, s: &str, state: &TaskInputs) -> Result<u64, String> {
+    if state
+        .entries
+        .iter()
+        .filter(|v| {
+            !v.inspected
+                && matches!(
+                    v.state,
+                    InputState::Pending | InputState::Delivering | InputState::Uncertain
+                )
+        })
+        .count()
+        >= MAX_PENDING_INPUTS
+    {
+        return Err("Instruction queue is full. Finish, cancel or inspect pending work; your draft remains.".into());
+    }
+    c.query_row(
+        "SELECT COALESCE(MAX(position),0)+1 FROM task_inputs WHERE session=?1",
+        [s],
+        |r| r.get(0),
+    )
+    .map_err(storage_error)
+}
+
+pub(super) fn enqueue_plugin_steering(
+    tx: &Connection,
+    s: &str,
+    run: &str,
+    id: String,
+    body: &str,
+    origin: dolores_core::conversation::InputOrigin,
+) -> Result<TaskInput, String> {
+    text(body)?;
+    let old: Option<(String, String)> = tx
+        .query_row(
+            "SELECT session, data FROM task_inputs WHERE id=?1",
+            [&id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(storage_error)?;
+    if let Some((session, saved)) = old {
+        let saved: TaskInput = serde_json::from_str(&saved).map_err(storage_error)?;
+        if s != session
+            || saved.run.as_deref() != Some(run)
+            || saved.text != body
+            || saved.origin.as_ref() != Some(&origin)
+        {
+            return Err("This plugin instruction ID already owns another input or run.".into());
+        }
+        return Ok(saved);
+    }
+    let state = read(tx, s)?;
+    let input = TaskInput {
+        origin: Some(origin),
+        id,
+        revision: 1,
+        position: next_position(tx, s, &state)?,
+        mode: InputMode::Steer,
+        text: body.into(),
+        state: InputState::Pending,
+        run: Some(run.into()),
+        inspected: false,
+        selected_skills: vec![],
+        planning: Default::default(),
+    };
+    save(tx, s, &input)?;
+    bump(tx, s, &state)?;
+    Ok(input)
+}
+
 fn find(c: &Connection, s: &str, id: &str) -> Result<TaskInput, String> {
     let data: String = c
         .query_row(
@@ -145,32 +216,11 @@ pub(super) fn edit_in_transaction(
             if used {
                 return Err("Instruction identity already used.".into());
             }
-            if state
-                .entries
-                .iter()
-                .filter(|v| {
-                    !v.inspected
-                        && matches!(
-                            v.state,
-                            InputState::Pending | InputState::Delivering | InputState::Uncertain
-                        )
-                })
-                .count()
-                >= MAX_PENDING_INPUTS
-            {
-                return Err("Instruction queue is full. Finish, cancel or inspect pending work; your draft remains.".into());
-            }
+            let position = next_position(tx, s, &state)?;
             // Text-only queue in EH01. Never consume or accidentally share another draft's attachments.
             if !super::attachments::draft(tx, s)?.is_empty() {
                 return Err("Queued instructions currently support text. Remove draft attachments or wait to send them; your draft remains.".into());
             }
-            let position: u64 = tx
-                .query_row(
-                    "SELECT COALESCE(MAX(position),0)+1 FROM task_inputs WHERE session=?1",
-                    [s],
-                    |r| r.get(0),
-                )
-                .map_err(storage_error)?;
             save(
                 tx,
                 s,
@@ -213,6 +263,9 @@ pub(super) fn edit_in_transaction(
                 .filter(|s| !s.is_empty())
                 .ok_or("There is no running task to steer. The queued message remains.")?;
             let mut v = find(tx, s, id)?;
+            if v.is_plugin_steering() {
+                return Err("This plugin instruction is bound to its original run.".into());
+            }
             if !v.state.editable() {
                 return Err("Instruction is already being delivered. Inspect its receipt.".into());
             }
@@ -232,7 +285,7 @@ pub(super) fn edit_in_transaction(
             text(body)?;
             let mut v = find(tx, s, id)?;
             if v.origin.is_some() {
-                return Err("Channel input keeps its original message identity. Cancel it and submit edited text as a new message.".into());
+                return Err("External input keeps its original message identity. Cancel it and submit edited text as a new message.".into());
             }
             if !v.state.editable() {
                 return Err("Instruction is already being delivered. Inspect its receipt.".into());
@@ -286,7 +339,14 @@ pub(super) fn claim(
     let state = read(&tx, s)?;
     let mut v = find(&tx, s, id)?;
     if let Some(origin) = &v.origin {
-        super::conversation::validate_origin(&tx, s, origin)?;
+        if v.is_plugin_steering() {
+            if v.run.as_deref() != Some(run) {
+                return Err("This plugin instruction is bound to its original run.".into());
+            }
+            super::conversation::check_plugin_steering_run(&tx, s, run, &origin.source)?;
+        } else {
+            super::conversation::validate_origin(&tx, s, origin)?;
+        }
     }
     let explicit_steer = v.mode == InputMode::Steer && v.run.as_deref() == Some(run);
     if (state.suspended || state.recovery_required) && !explicit_steer {
@@ -320,7 +380,8 @@ pub(super) fn suspend(c: &mut Connection, s: &str) -> Result<(), String> {
     let mut state = read(&tx, s)?;
     state.suspended = true;
     for input in &state.entries {
-        if input.state == InputState::Pending && input.run.is_some() {
+        if input.state == InputState::Pending && input.run.is_some() && !input.is_plugin_steering()
+        {
             let mut input = input.clone();
             input.run = None;
             input.revision = next_revision(input.revision, input.revision)?;
@@ -330,6 +391,35 @@ pub(super) fn suspend(c: &mut Connection, s: &str) -> Result<(), String> {
     bump(&tx, s, &state)?;
     tx.commit().map_err(storage_error)
 }
+
+pub(super) fn settle_plugin_steering(
+    tx: &Connection,
+    session: &str,
+    run: &str,
+) -> Result<(), String> {
+    let state = read(tx, session)?;
+    let mut changed = false;
+    for input in &state.entries {
+        if !input.is_plugin_steering() || input.run.as_deref() != Some(run) {
+            continue;
+        }
+        let next = match input.state {
+            InputState::Pending => InputState::Cancelled,
+            InputState::Delivering => InputState::Uncertain,
+            _ => continue,
+        };
+        let mut input = input.clone();
+        input.state = next;
+        input.revision = next_revision(input.revision, input.revision)?;
+        save(tx, session, &input)?;
+        changed = true;
+    }
+    if changed {
+        bump(tx, session, &state)?;
+    }
+    Ok(())
+}
+
 pub(super) fn recover(c: &mut Connection) -> Result<(), String> {
     let tx = c.transaction().map_err(storage_error)?;
     let sessions: Vec<String> = {
@@ -358,7 +448,11 @@ pub(super) fn recover(c: &mut Connection) -> Result<(), String> {
                     save(&tx, &s, &v)?;
                 } else if v.state == InputState::Pending && v.run.is_some() {
                     let mut v = v.clone();
-                    v.run = None;
+                    if v.is_plugin_steering() {
+                        v.state = InputState::Cancelled;
+                    } else {
+                        v.run = None;
+                    }
                     v.revision = next_revision(v.revision, v.revision)?;
                     save(&tx, &s, &v)?;
                 }

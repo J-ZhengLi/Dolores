@@ -284,7 +284,7 @@ fn review_tokens_are_scope_bound_expire_and_never_activate_executable_services()
         }
     )
     .unwrap_err()
-    .contains("executable services"));
+    .contains("no portable skills or supported DSH service entrypoints"));
     let token = inspect(&engine, source(profile.path(), "1"));
     engine
         .plugin_management

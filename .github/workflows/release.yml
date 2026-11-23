@@ -46,10 +46,11 @@ jobs:
             python scripts/release.py check
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Set up Node for fixtures
+      - name: Set up pinned Node for fixtures and the DSH runtime
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24.22.1' # Match Checks and local native fixture reproduction.
+          architecture: x64
       - name: Install pinned history audit test tool
         run: python -m pip install --require-hashes -r .github/requirements-ci.txt
       - name: Check out pinned Flutter SDK
@@ -94,7 +95,26 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/test-browser-installer.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/desktop.py build --flutter-sdk "$env:FLUTTER_SDK"
+          npm --prefix adapters/dsh ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --manifest-path adapters/dsh/probes/native/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix adapters/dsh test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+          $npm = Join-Path (Split-Path -Parent $node) 'node_modules/npm/bin/npm-cli.js'
+          $nodeLicense = Join-Path $env:RUNNER_TEMP 'dolores-node-24.22.1-LICENSE'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/nodejs/node/v24.22.1/LICENSE' -OutFile $nodeLicense
+          python scripts/stage-dsh-runtime.py --node $node --node-license $nodeLicense --npm-cli $npm --directory "$env:GITHUB_WORKSPACE/output/release/dsh"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:DOLORES_DSH_TEST_NODE = $node
+          $env:DOLORES_DSH_TEST_RUNTIME = "$env:GITHUB_WORKSPACE/output/release/dsh/runtime"
+          $env:DOLORES_DSH_FIXTURE_CORPUS = "$env:GITHUB_WORKSPACE/output/release/dsh-fixtures"
+          python scripts/fetch-plugin-corpus.py --dsh-runtime-fixtures --directory "$env:DOLORES_DSH_FIXTURE_CORPUS"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p dolores-flutter-bridge --locked dsh_transport --lib -- --include-ignored --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/desktop.py build --flutter-sdk "$env:FLUTTER_SDK" --dsh-runtime "$env:GITHUB_WORKSPACE/output/release/dsh/runtime"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Flutter and native checks
         working-directory: apps/dolores_flutter

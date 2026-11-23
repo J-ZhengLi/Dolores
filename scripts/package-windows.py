@@ -1,6 +1,7 @@
 """Package/verify an existing normal Windows x64 bundle without user data."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -39,7 +40,17 @@ AUDIT_INPUTS = ('Cargo.lock', 'apps/dolores_flutter/pubspec.lock',
                 'assets/notices/wasmparser-0.228.0/LICENSE-APACHE', 'assets/notices/wasmparser-0.228.0/LICENSE-MIT',
                 'assets/notices/wasmparser-0.228.0/LICENSE-Apache-2.0_WITH_LLVM-exception')
 PREFIX = 'Dolores/'
+# Match the native updater's per-file and member limits and retain the ZIP size guard.
+MAX_MEMBERS = 2048
+MAX_MEMBER = 128*1024*1024
 MAX_BYTES = 256*1024*1024
+MAX_INVENTORY = 512*1024
+
+dsh_spec = importlib.util.spec_from_file_location('stage_dsh_runtime', Path(__file__).with_name('stage-dsh-runtime.py'))
+dsh = importlib.util.module_from_spec(dsh_spec)
+dsh_spec.loader.exec_module(dsh)
+DSH_PREFIX = dsh.RUNTIME_DIR + '/'
+DSH_EMPTY_FILES = {DSH_PREFIX + 'node_modules/@standard-schema/spec/dist/index.js'}
 
 def private_prefixes():
     # This local identity check supplements secret scanning; it is not a PII classifier.
@@ -64,17 +75,35 @@ def sha(stream, name=None):
             tail=window[-max(map(len,PRIVATE_PREFIXES)):]
     return digest.hexdigest()
 
-def x64_binary(path):
-    with path.open('rb') as stream:
-        header = stream.read(64)
-        if len(header)!=64 or header[:2]!=b'MZ': raise ValueError('Missing Windows PE header: '+path.name)
-        offset = struct.unpack_from('<I',header,60)[0]
-        if offset>1024*1024: raise ValueError('Invalid Windows PE offset: '+path.name)
-        stream.seek(offset); pe = stream.read(6)
-        if len(pe)!=6 or pe[:4]!=b'PE\0\0' or pe[4:]!=b'\x64\x86':
-            raise ValueError('Expected an x64 Windows binary: '+path.name)
+def x64_binary(stream, name):
+    header = stream.read(64)
+    if len(header)!=64 or header[:2]!=b'MZ': raise ValueError('Missing Windows PE header: '+name)
+    offset = struct.unpack_from('<I',header,60)[0]
+    if offset>1024*1024: raise ValueError('Invalid Windows PE offset: '+name)
+    stream.seek(offset); pe = stream.read(6)
+    if len(pe)!=6 or pe[:4]!=b'PE\0\0' or pe[4:]!=b'\x64\x86':
+        raise ValueError('Expected an x64 Windows binary: '+name)
+    stream.seek(0)
 
-def payload_files(bundle):
+def dsh_inventory(runtime, read_json, *, check_checkout=False):
+    files = {name.removeprefix(DSH_PREFIX): digest for name, digest in runtime.items()
+             if name.startswith(DSH_PREFIX)}
+    if not files:
+        return None
+    if dsh.INVENTORY not in files:
+        raise ValueError('Missing DSH runtime inventory.')
+    del files[dsh.INVENTORY]
+    if check_checkout and any(files.get(name) != digest for name, digest in dsh.source_hashes().items()):
+        raise ValueError('Stage a fresh DSH runtime matching the current checkout and pinned Node.')
+    return dsh.validate_inventory(lambda name: read_json(DSH_PREFIX + name), files)
+
+def audit_inputs(runtime):
+    inputs = {name:dsh.sha(ROOT/name) for name in AUDIT_INPUTS}
+    if DSH_PREFIX + dsh.INVENTORY in runtime:
+        inputs.update({'adapters/dsh/' + name: digest for name, digest in dsh.source_hashes().items()})
+    return inputs
+
+def payload_files(bundle, *, allow_browser=False):
     if is_link(bundle): raise ValueError('Bundle links are not allowed.')
     found = {}
     total = 0
@@ -84,16 +113,31 @@ def payload_files(bundle):
             if is_link(path): raise ValueError('Runtime links are not allowed.')
         for name in files:
             path=Path(base)/name; relative=path.relative_to(bundle).as_posix()
-            if relative not in RUNTIME: raise ValueError('Unexpected runtime file; review the payload contract: '+relative)
+            if allow_browser and relative.startswith('browser-adapter/'): continue
+            if relative not in RUNTIME and not relative.startswith(DSH_PREFIX):
+                raise ValueError('Unexpected runtime file; review the payload contract: '+relative)
             size=path.stat().st_size
-            if not size: raise ValueError('Empty runtime file: '+relative)
+            if size>MAX_MEMBER: raise ValueError('Oversized runtime member: '+relative)
+            if not size and relative not in DSH_EMPTY_FILES: raise ValueError('Empty runtime file: '+relative)
             total+=size; found[relative]=path
-    if found.keys()!=RUNTIME: raise ValueError('Missing required runtime files: '+', '.join(sorted(RUNTIME-found.keys())))
-    if total>MAX_BYTES: raise ValueError('Runtime exceeds the 256 MiB package guard.')
+    if RUNTIME-found.keys(): raise ValueError('Missing required runtime files: '+', '.join(sorted(RUNTIME-found.keys())))
+    if total>MAX_BYTES or len(found)+len(DOCUMENTS)>MAX_MEMBERS:
+        raise ValueError('Runtime exceeds the package size or member limit.')
+    hashes={}
     for name,path in found.items():
-        if name.endswith(('.exe','.dll')): x64_binary(path)
-        with path.open('rb') as stream: sha(stream,name)
+        with path.open('rb') as stream:
+            if name.lower().endswith(('.exe','.dll')): x64_binary(stream,name)
+            hashes[name] = sha(stream,name)
+    if (bundle/dsh.RUNTIME_DIR).exists() and DSH_PREFIX + dsh.INVENTORY not in found:
+        raise ValueError('Missing DSH runtime inventory.')
+    dsh_inventory(hashes,lambda name: read_json(found[name].open('rb')),check_checkout=True)
     return found
+
+def read_json(stream):
+    with stream:
+        raw = stream.read(MAX_INVENTORY + 1)
+    if len(raw)>MAX_INVENTORY: raise ValueError('Oversized manifest or runtime metadata.')
+    return json.loads(raw)
 
 def info(name):
     result=zipfile.ZipInfo(PREFIX+name, date_time=(1980,1,1,0,0,0))
@@ -123,35 +167,57 @@ def notice_documents(directory, files):
     for name,path in files.items():
         with path.open('rb') as stream: runtime[name]=sha(stream)
     validate_notices(inventory,values['THIRD-PARTY-NOTICES.txt'],runtime)
-    inputs={name:hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in AUDIT_INPUTS}
+    inputs=audit_inputs(runtime)
     if inventory.get('inputs')!=inputs: raise ValueError('Dependency inputs changed; collect notices again before packaging.')
     return values
 
 def verify_archive(path):
     with zipfile.ZipFile(path) as archive:
         entries=archive.infolist()
-        expected={PREFIX+n for n in RUNTIME|DOCUMENTS|{'MANIFEST.json'}}
-        if len(entries)!=len(expected) or {e.filename for e in entries}!=expected:
+        names={e.filename.removeprefix(PREFIX) for e in entries if e.filename.startswith(PREFIX)}
+        fixed=RUNTIME|DOCUMENTS|{'MANIFEST.json'}
+        if len(entries)!=len(names) or not fixed<=names or any(name not in fixed and not name.startswith(DSH_PREFIX) for name in names):
             raise ValueError('Archive has missing, duplicate or unexpected entries.')
-        if sum(e.file_size for e in entries)>MAX_BYTES or any(e.flag_bits&1 for e in entries):
+        dsh.validate_paths({name.removeprefix(DSH_PREFIX) for name in names if name.startswith(DSH_PREFIX)})
+        if (len(entries)>MAX_MEMBERS+1 or sum(e.file_size for e in entries)>MAX_BYTES
+                or any(e.file_size>MAX_MEMBER or e.flag_bits&1 for e in entries)):
             raise ValueError('Archive exceeds its size guard or is encrypted.')
-        if any(((e.external_attr>>16)&0o170000) not in (0,0o100000) for e in entries):
+        if any(((e.external_attr>>16)&0o170000) not in (0,0o100000) or e.external_attr&0x410
+               or e.orig_filename!=e.filename or e.is_dir() for e in entries):
             raise ValueError('Archive entries must be regular files.')
-        if archive.getinfo(PREFIX+'MANIFEST.json').file_size>16384: raise ValueError('Oversized manifest.')
-        manifest=json.loads(archive.read(PREFIX+'MANIFEST.json'))
+        manifest=read_json(archive.open(PREFIX+'MANIFEST.json'))
         if not isinstance(manifest,dict) or manifest.get('format')!=1 or manifest.get('platform')!='windows-x64' or manifest.get('signed') is not False:
             raise ValueError('Unsupported manifest.')
-        if not isinstance(manifest.get('files'),dict) or manifest['files'].keys()!=RUNTIME|DOCUMENTS:
+        if not isinstance(manifest.get('files'),dict) or manifest['files'].keys()!=names-{'MANIFEST.json'}:
             raise ValueError('Manifest does not describe the exact payload.')
         for name,record in manifest['files'].items():
             entry=archive.getinfo(PREFIX+name)
+            if not entry.file_size and name not in DOCUMENTS|DSH_EMPTY_FILES:
+                raise ValueError('Empty runtime file: '+name)
             if not isinstance(record,dict) or type(record.get('bytes')) is not int or record['bytes']!=entry.file_size or not isinstance(record.get('sha256'),str) or not re.fullmatch('[0-9a-f]{64}',record['sha256']):
                 raise ValueError('Invalid file record: '+name)
             with archive.open(entry) as stream:
+                if name.lower().endswith(('.exe','.dll')): x64_binary(stream,name)
                 if sha(stream,name)!=record['sha256']: raise ValueError('Archive content hash differs: '+name)
-        inventory=json.loads(archive.read(PREFIX+'DEPENDENCIES.json'))
-        validate_notices(inventory,archive.read(PREFIX+'THIRD-PARTY-NOTICES.txt'),
-                         {name:manifest['files'][name]['sha256'] for name in RUNTIME})
+        runtime={name:record['sha256'] for name,record in manifest['files'].items() if name not in DOCUMENTS}
+        included_dsh = dsh_inventory(runtime,lambda name: read_json(archive.open(PREFIX+name)))
+        inventory=read_json(archive.open(PREFIX+'DEPENDENCIES.json'))
+        notices=archive.getinfo(PREFIX+'THIRD-PARTY-NOTICES.txt')
+        if notices.file_size>64*1024*1024: raise ValueError('Oversized dependency notices.')
+        validate_notices(inventory,archive.read(notices),runtime)
+        if included_dsh:
+            expected_inputs = {'adapters/dsh/' + name:runtime[DSH_PREFIX + name] for name in dsh.ENTRYPOINTS}
+            inputs = inventory.get('inputs')
+            if not isinstance(inputs,dict) or {name:digest for name,digest in inputs.items() if name.startswith('adapters/dsh/')}!=expected_inputs:
+                raise ValueError('Dependency inventory differs from the bundled DSH sources.')
+            expected_notices = {'Node.js': [dsh.NODE_NOTICE], 'DSH inbox projection': ['runtime/vendor/LICENSE']}
+            expected_notices.update({p['package']:p['notices'] for p in included_dsh['packages']})
+            recorded = [item for item in inventory['components'] if item.get('category')=='DSH runtime']
+            if len(recorded)!=len(expected_notices) or {item['name']:item['notices'] for item in recorded}!={
+                name:[{'file':path,'sha256':runtime[DSH_PREFIX+path]} for path in paths]
+                for name,paths in expected_notices.items()
+            }:
+                raise ValueError('Dependency notices differ from the bundled DSH runtime.')
         return manifest
 
 def package(bundle, directory, notice_directory):
@@ -207,20 +273,17 @@ def package(bundle, directory, notice_directory):
 
 def stage_runtime(bundle, directory):
     output=(ROOT/'output').resolve()
-    if not directory.is_absolute() or directory.resolve()==output or not directory.resolve().is_relative_to(output):
+    if (not directory.is_absolute() or directory.resolve()==output or not directory.resolve().is_relative_to(output)
+            or directory.resolve().is_relative_to(bundle.resolve())):
         raise ValueError('Choose a fresh absolute runtime directory strictly beneath output/.')
     if directory.exists(): raise ValueError('Runtime destination exists; use a fresh directory.')
     if is_link(bundle): raise ValueError('Build links cannot enter a release.')
-    for path in bundle.rglob('*'):
-        relative=path.relative_to(bundle).as_posix()
-        if is_link(path): raise ValueError('Build links cannot enter a release.')
-        if path.is_file() and relative not in RUNTIME and not relative.startswith('browser-adapter/'):
-            raise ValueError('Unexpected build member: '+relative)
-    if not all((bundle/name).is_file() for name in RUNTIME): raise ValueError('Build runtime is incomplete. Rebuild the normal app.')
+    files=payload_files(bundle,allow_browser=True)
     directory.mkdir(parents=True)
-    for name in sorted(RUNTIME):
+    for name,source in sorted(files.items()):
         target=directory/name; target.parent.mkdir(parents=True,exist_ok=True)
-        shutil.copyfile(bundle/name,target)
+        shutil.copyfile(source,target)
+    return len(files)
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -233,8 +296,8 @@ def main():
     args=parser.parse_args()
     try:
         if args.stage_runtime:
-            stage_runtime(BUNDLE,args.stage_runtime)
-            print(json.dumps({'ok':True,'runtime':str(args.stage_runtime),'files':len(RUNTIME)}))
+            count=stage_runtime(args.bundle,args.stage_runtime)
+            print(json.dumps({'ok':True,'runtime':str(args.stage_runtime),'files':count}))
         elif args.verify:
             manifest=verify_archive(args.verify)
             print(json.dumps({'ok':True,'files':len(manifest['files']),'platform':manifest['platform']}))
@@ -245,7 +308,9 @@ def main():
             # Check the lexical bundle path before resolving links.
             if is_link(args.bundle): raise ValueError('Bundle links are not allowed.')
             path=package(args.bundle,args.directory,args.notices)
-            print(json.dumps({'ok':True,'archive':str(path),'bytes':path.stat().st_size,'files':len(RUNTIME|DOCUMENTS)}))
+            with zipfile.ZipFile(path) as archive:
+                count=len(archive.infolist())-1
+            print(json.dumps({'ok':True,'archive':str(path),'bytes':path.stat().st_size,'files':count}))
     except (OSError, ValueError, zipfile.BadZipFile, KeyError, TypeError) as error:
         parser.exit(1,'Package refused: '+str(error)+'\n')
 

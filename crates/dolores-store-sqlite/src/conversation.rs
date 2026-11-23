@@ -1,6 +1,7 @@
 use crate::{storage_error, SqliteStore};
 use dolores_core::conversation::{
-    ChannelBinding, InputState, LearningState, Lease, Receipt, SourceIdentity, VERSION,
+    ChannelBinding, InputState, LearningState, Lease, PluginEventRef, PluginHistoryTurn,
+    PluginJournal, Receipt, SourceIdentity, VERSION,
 };
 use dolores_core::RunSnapshot;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -15,6 +16,59 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), String> {
         PRAGMA user_version=53; COMMIT;").map_err(storage_error)
 }
 
+pub(crate) fn index_plugin_turn_inputs(connection: &Connection) -> Result<(), String> {
+    connection
+        .execute_batch(
+            "BEGIN IMMEDIATE;
+         CREATE TABLE IF NOT EXISTS plugin_turn_inputs(
+             source_key TEXT NOT NULL, message TEXT NOT NULL,
+             run TEXT NOT NULL REFERENCES conversation_inputs(run) ON DELETE CASCADE,
+             PRIMARY KEY(source_key,message));
+         CREATE INDEX IF NOT EXISTS plugin_turn_inputs_run ON plugin_turn_inputs(run);
+         PRAGMA user_version=58; COMMIT;",
+        )
+        .map_err(storage_error)
+}
+
+fn check_unclaimed_plugin_input(
+    connection: &Connection,
+    lease: &Lease,
+    installation: &str,
+    message: &str,
+) -> Result<(), String> {
+    if plugin_input_claimed(
+        connection,
+        &lease.source_key,
+        installation,
+        &lease.execution.session,
+        message,
+    )? {
+        return Err(
+            "This DSH message ID already owns a native input. Inspect its saved run.".into(),
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn plugin_input_claimed(
+    connection: &Connection,
+    source: &str,
+    installation: &str,
+    session: &str,
+    message: &str,
+) -> Result<bool, String> {
+    let id = plugin_input_id(installation, session, message)?;
+    connection
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM conversation_inputs WHERE source_key=?1 AND input_key=?2)
+             OR EXISTS(SELECT 1 FROM plugin_turn_inputs WHERE source_key=?1 AND message=?2)
+             OR EXISTS(SELECT 1 FROM task_inputs WHERE id=?3)",
+        )
+        .map_err(storage_error)?
+        .query_row(params![source, message, id], |row| row.get(0))
+        .map_err(storage_error)
+}
+
 fn read(connection: &Connection, source: &str, input: &str) -> Result<Option<Receipt>, String> {
     let data: Option<String> = connection
         .query_row(
@@ -25,6 +79,19 @@ fn read(connection: &Connection, source: &str, input: &str) -> Result<Option<Rec
         .optional()
         .map_err(storage_error)?;
     data.map(|s| serde_json::from_str(&s).map_err(storage_error))
+        .transpose()
+}
+
+fn receipt_by_run(connection: &Connection, run: &str) -> Result<Option<Receipt>, String> {
+    let data: Option<String> = connection
+        .query_row(
+            "SELECT data FROM conversation_inputs WHERE run=?1",
+            [run],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage_error)?;
+    data.map(|raw| serde_json::from_str(&raw).map_err(storage_error))
         .transpose()
 }
 
@@ -63,6 +130,11 @@ fn input_id(binding: &str, message: &str) -> String {
             serde_json::to_vec(&(binding, message)).expect("string tuple serialization")
         )
     )
+}
+
+fn plugin_input_id(installation: &str, session: &str, message: &str) -> Result<String, String> {
+    let identity = serde_json::to_vec(&(installation, session, message)).map_err(storage_error)?;
+    Ok(format!("dsh_{:x}", Sha256::digest(identity)))
 }
 
 fn channel_input(
@@ -129,6 +201,35 @@ fn authority(connection: &Connection, lease: &Lease) -> Result<(), String> {
             );
         }
     }
+    if let SourceIdentity::Plugin {
+        installation,
+        revision,
+    } = &lease.execution.source
+    {
+        let current = crate::plugin_bundles::record(connection, installation)?
+            .ok_or("Plugin installation was removed.")?;
+        if !current.enabled
+            || current.revision != *revision
+            || current.active().is_none()
+            || current.ecosystem != dolores_core::plugin_bundles::Ecosystem::Dsh
+        {
+            return Err("Plugin installation changed or was disabled.".into());
+        }
+        if current.root != dolores_core::skill_packages::GLOBAL_ROOT {
+            let root: Option<String> = connection
+                .query_row(
+                    "SELECT root FROM session_workspaces WHERE session_id=?1",
+                    [&lease.execution.session],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()
+                .map_err(storage_error)?
+                .flatten();
+            if root.as_deref() != Some(current.root.as_str()) {
+                return Err("Plugin installation is outside this native workspace.".into());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -140,6 +241,70 @@ fn owned(connection: &Connection, lease: &Lease) -> Result<Receipt, String> {
         return Err("Conversation input belongs to another execution.".into());
     }
     Ok(receipt)
+}
+
+pub(super) fn check_admitted(connection: &Connection, lease: &Lease) -> Result<(), String> {
+    let receipt = owned(connection, lease)?;
+    if !matches!(receipt.state, InputState::Admitted | InputState::Completed)
+        || receipt.outcome.is_some()
+    {
+        return Err("This conversation is no longer admitted. No operation was dispatched.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn check_plugin_steering_run(
+    connection: &Connection,
+    session: &str,
+    run: &str,
+    source: &SourceIdentity,
+) -> Result<(), String> {
+    let receipt =
+        receipt_by_run(connection, run)?.ok_or("The plugin steering run is unavailable.")?;
+    if &receipt.lease.execution.source != source
+        || receipt.lease.execution.session != session
+        || receipt.state != InputState::Admitted
+    {
+        return Err("The plugin steering run is no longer admitted.".into());
+    }
+    authority(connection, &receipt.lease)
+}
+
+fn plugin_journal<'a>(
+    lease: &'a Lease,
+    event: &'a PluginEventRef,
+) -> Result<PluginJournal<'a>, String> {
+    let execution = &lease.execution;
+    let SourceIdentity::Plugin {
+        installation,
+        revision,
+    } = &execution.source
+    else {
+        return Err("A plugin event requires plugin authority.".into());
+    };
+    Ok(PluginJournal {
+        segment: &event.segment,
+        session: &execution.session,
+        installation,
+        revision: *revision,
+        epoch: execution.epoch,
+    })
+}
+
+fn check_plugin_event(
+    connection: &Connection,
+    lease: &Lease,
+    event: &PluginEventRef,
+    message: &str,
+    text: &str,
+) -> Result<(), String> {
+    crate::plugin_events::check_pending_input(
+        connection,
+        &plugin_journal(lease, event)?,
+        event.sequence,
+        message,
+        text,
+    )
 }
 
 fn write(tx: &Transaction<'_>, receipt: &Receipt) -> Result<(), String> {
@@ -154,6 +319,55 @@ fn write(tx: &Transaction<'_>, receipt: &Receipt) -> Result<(), String> {
         .map_err(storage_error)?;
     if changed != 1 {
         return Err("Conversation receipt is unavailable.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn revoke_plugin_inputs(
+    tx: &Transaction<'_>,
+    installation: &str,
+    revision: u32,
+) -> Result<(), String> {
+    let prefix = format!("plugin:{installation}:");
+    // The upper bound advances the final ASCII colon in the indexed namespace.
+    let end = format!("plugin:{installation};");
+    let predicate = "source_key >= ?1 AND source_key < ?2
+        AND json_extract(data,'$.lease.execution.installationRevision') = ?3
+        AND json_extract(data,'$.lease.execution.installation') = ?4
+        AND json_extract(data,'$.outcome') IS NULL";
+    let mut rows = tx
+        .prepare(&format!(
+            "SELECT session,run FROM conversation_inputs WHERE {predicate}"
+        ))
+        .map_err(storage_error)?;
+    let owners = rows
+        .query_map(params![prefix, end, revision, installation], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(storage_error)?;
+    for owner in owners {
+        let (session, run) = owner.map_err(storage_error)?;
+        crate::task_inputs::settle_plugin_steering(tx, &session, &run)?;
+    }
+    tx.execute(
+        &format!("UPDATE conversation_inputs SET data = json_set(data,
+             '$.state', CASE json_extract(data,'$.state')
+                 WHEN 'accepted' THEN 'cancelled' WHEN 'admitted' THEN 'cancelled'
+                 ELSE json_extract(data,'$.state') END,
+             '$.learning', 'interrupted', '$.outcome', json(?5))
+         WHERE {predicate}"),
+        params![prefix, end, revision, installation, serde_json::json!({
+            "cancelled": true,
+            "error": "Plugin installation changed. Inspect the retained result in Dolores; no automatic replay."
+        }).to_string()],
+    ).map_err(storage_error)?;
+    Ok(())
+}
+
+fn settle_steering(tx: &Transaction<'_>, lease: &Lease) -> Result<(), String> {
+    let execution = &lease.execution;
+    if matches!(execution.source, SourceIdentity::Plugin { .. }) {
+        crate::task_inputs::settle_plugin_steering(tx, &execution.session, &execution.run)?;
     }
     Ok(())
 }
@@ -173,36 +387,85 @@ pub(crate) fn complete(
 ) -> Result<(), String> {
     receipt.state = InputState::Completed;
     receipt.reply_message = Some(message);
+    settle_steering(tx, &receipt.lease)?;
     write(tx, &receipt)
 }
 
 impl SqliteStore {
-    pub(crate) fn check_conversation_input(&self, lease: &Lease) -> Result<(), String> {
-        let receipt = owned(&*self.lock()?, lease)?;
-        if !matches!(receipt.state, InputState::Admitted | InputState::Completed)
-            || receipt.outcome.is_some()
-        {
-            return Err(
-                "This conversation is no longer admitted. No operation was dispatched.".into(),
-            );
+    pub(crate) fn enqueue_plugin_steering(
+        &self,
+        lease: &Lease,
+        message: &str,
+        text: &str,
+        event: &PluginEventRef,
+    ) -> Result<dolores_core::harness_task::TaskInput, String> {
+        dolores_core::conversation::identifier(message)?;
+        let SourceIdentity::Plugin {
+            installation,
+            revision,
+        } = &lease.execution.source
+        else {
+            return Err("Steering needs a native plugin run.".into());
+        };
+        let mut connection = self.lock()?;
+        let tx = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        let receipt = owned(&tx, lease)?;
+        if !matches!(receipt.state, InputState::Accepted | InputState::Admitted) {
+            return Err("The plugin steering run already ended.".into());
         }
-        Ok(())
+        check_plugin_event(&tx, lease, event, message, text)?;
+        let tools: usize = tx
+            .query_row(
+                "SELECT json_array_length(data,'$.tools') FROM runs WHERE id=?1",
+                [&lease.execution.run],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
+        if tools == 0 {
+            return Err("Active steering requires a native task run. Use a follow-up in this text-only conversation.".into());
+        }
+        let session = &lease.execution.session;
+        let claimed: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversation_inputs WHERE source_key=?1 AND input_key=?2)
+                 OR EXISTS(SELECT 1 FROM plugin_turn_inputs WHERE source_key=?1 AND message=?2)",
+            params![lease.source_key, message],
+            |row| row.get(0),
+        ).map_err(storage_error)?;
+        if claimed {
+            return Err("This plugin message ID already owns a conversation turn.".into());
+        }
+        let id = plugin_input_id(installation, session, message)?;
+        let origin = dolores_core::conversation::InputOrigin {
+            binding: installation.clone(),
+            revision: *revision,
+            message: message.into(),
+            source: lease.execution.source.clone(),
+            digest: format!("sha256:{:x}", Sha256::digest(text.as_bytes())),
+            plugin_event: Some(event.clone()),
+        };
+        let input = crate::task_inputs::enqueue_plugin_steering(
+            &tx,
+            session,
+            &lease.execution.run,
+            id,
+            text,
+            origin,
+        )?;
+        tx.commit().map_err(storage_error)?;
+        Ok(input)
+    }
+
+    pub(crate) fn check_conversation_input(&self, lease: &Lease) -> Result<(), String> {
+        check_admitted(&*self.lock()?, lease)
     }
     pub(crate) fn stop_conversation_input(&self, run: &str, epoch: u64) -> Result<(), String> {
         let mut connection = self.lock()?;
         let tx = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(storage_error)?;
-        let data: Option<String> = tx
-            .query_row(
-                "SELECT data FROM conversation_inputs WHERE run=?1",
-                [run],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(storage_error)?;
-        if let Some(data) = data {
-            let mut receipt: Receipt = serde_json::from_str(&data).map_err(storage_error)?;
+        if let Some(mut receipt) = receipt_by_run(&tx, run)? {
             let current: u64 = tx
                 .query_row("SELECT epoch FROM conversation_owner WHERE id=1", [], |r| {
                     r.get(0)
@@ -213,6 +476,7 @@ impl SqliteStore {
             }
             if matches!(receipt.state, InputState::Accepted | InputState::Admitted) {
                 receipt.state = InputState::Cancelled;
+                settle_steering(&tx, &receipt.lease)?;
                 write(&tx, &receipt)?;
             }
         }
@@ -278,6 +542,7 @@ impl SqliteStore {
             message: message.into(),
             source: binding.source(message.into()),
             digest,
+            plugin_event: None,
         });
         crate::task_inputs::save(&tx, &binding.session, &input)?;
         tx.commit().map_err(storage_error)?;
@@ -389,6 +654,110 @@ impl SqliteStore {
         read(&*self.lock()?, source, input)
     }
 
+    pub(crate) fn read_recent_plugin_conversation_inputs(
+        &self,
+        source: &str,
+        revision: u32,
+    ) -> Result<Vec<PluginHistoryTurn>, String> {
+        let connection = self.lock()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT ci.data, json_extract(r.data,'$.input'), json_extract(r.data,'$.createdAt')
+             FROM conversation_inputs ci JOIN runs r ON r.id=ci.run
+             WHERE ci.source_key=?1
+               AND json_extract(ci.data,'$.lease.execution.installationRevision')=?2
+               AND json_extract(ci.data,'$.state') NOT IN ('accepted','admitted')
+             ORDER BY r.rowid DESC LIMIT 16",
+            )
+            .map_err(storage_error)?;
+        let rows = statement
+            .query_map(params![source, revision], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get(2)?,
+                ))
+            })
+            .map_err(storage_error)?;
+        let mut steering = connection.prepare(
+            "SELECT data FROM task_inputs WHERE session=?1 AND state='applied'
+             AND json_extract(data,'$.run')=?2 AND json_extract(data,'$.origin.source.kind')='plugin'
+             ORDER BY position",
+        ).map_err(storage_error)?;
+        let mut history = Vec::new();
+        let mut history_bytes = 0;
+        const HISTORY_BYTES: usize = 512 * 1024;
+        for row in rows {
+            let (data, text, created_at) = row.map_err(storage_error)?;
+            let receipt: Receipt = serde_json::from_str(&data).map_err(storage_error)?;
+            let lease = &receipt.lease;
+            let original = |event: &PluginEventRef, message: &str, text: &str| {
+                crate::plugin_events::accepted_input(
+                    &connection,
+                    &plugin_journal(lease, event)?,
+                    event.sequence,
+                    message,
+                    text,
+                )
+            };
+            let mut messages = if !lease.plugin_inputs.is_empty() {
+                lease
+                    .plugin_inputs
+                    .iter()
+                    .map(|input| original(&input.event, &input.message, &input.text))
+                    .collect::<Result<Vec<_>, _>>()?
+            } else if let Some(event) = &lease.plugin_event {
+                vec![original(event, &lease.input_key, &text)?]
+            } else {
+                vec![
+                    serde_json::json!({"id":lease.input_key,"role":"user","source":{"kind":"user"},
+                    "content":[{"type":"text","text":text}]}),
+                ]
+            };
+            let mut bytes =
+                serde_json::to_vec(&messages).map_err(storage_error)?.len() + text.len();
+            let mut applied = steering
+                .query(params![lease.execution.session, lease.execution.run])
+                .map_err(storage_error)?;
+            while let Some(row) = applied.next().map_err(storage_error)? {
+                let data: String = row.get(0).map_err(storage_error)?;
+                let input: dolores_core::harness_task::TaskInput =
+                    serde_json::from_str(&data).map_err(storage_error)?;
+                let origin = input
+                    .origin
+                    .ok_or("Applied DSH steering has no receipt origin.")?;
+                if origin.source != lease.execution.source {
+                    return Err(
+                        "Applied DSH steering belongs to another installation revision.".into(),
+                    );
+                }
+                let proof = origin
+                    .plugin_event
+                    .ok_or("Applied DSH steering has no inbox event.")?;
+                let message = original(&proof, &origin.message, &input.text)?;
+                bytes += serde_json::to_vec(&message).map_err(storage_error)?.len() + 1;
+                if bytes + history_bytes > HISTORY_BYTES {
+                    break;
+                }
+                messages.push(message);
+            }
+            history_bytes += bytes;
+            if history_bytes > HISTORY_BYTES {
+                if history.is_empty() {
+                    return Err("The most recent DSH turn exceeds the resume payload. Original input and steering remain in Dolores history.".into());
+                }
+                break;
+            }
+            history.push(PluginHistoryTurn {
+                receipt,
+                text,
+                created_at,
+                messages,
+            });
+        }
+        Ok(history)
+    }
+
     pub(crate) fn insert_conversation_run(
         &self,
         run: &RunSnapshot,
@@ -412,6 +781,25 @@ impl SqliteStore {
                     .into(),
             );
         }
+        if let SourceIdentity::Plugin { installation, .. } = &lease.execution.source {
+            let event = lease
+                .plugin_event
+                .as_ref()
+                .ok_or("A DSH turn needs a durable inbox event.")?;
+            if lease.plugin_inputs.is_empty() {
+                check_plugin_event(&tx, lease, event, &lease.input_key, &run.input)?;
+                check_unclaimed_plugin_input(&tx, lease, installation, &lease.input_key)?;
+            } else {
+                if dolores_core::conversation::plugin_turn_text(&lease.plugin_inputs)? != run.input
+                {
+                    return Err("Native input differs from the ordered DSH inbox claim.".into());
+                }
+                for member in &lease.plugin_inputs {
+                    check_plugin_event(&tx, lease, &member.event, &member.message, &member.text)?;
+                    check_unclaimed_plugin_input(&tx, lease, installation, &member.message)?;
+                }
+            }
+        }
         crate::runs::insert(&tx, run)?;
         let receipt = Receipt {
             version: VERSION,
@@ -432,6 +820,17 @@ impl SqliteStore {
             ],
         )
         .map_err(storage_error)?;
+        for member in lease
+            .plugin_inputs
+            .iter()
+            .filter(|member| member.message != lease.input_key)
+        {
+            tx.execute(
+                "INSERT INTO plugin_turn_inputs VALUES(?1,?2,?3)",
+                params![lease.source_key, member.message, run.id],
+            )
+            .map_err(storage_error)?;
+        }
         tx.commit().map_err(storage_error)
     }
 
@@ -495,6 +894,7 @@ impl SqliteStore {
             object.remove("unsavedAnswer");
         }
         receipt.outcome = Some(outcome);
+        settle_steering(&tx, lease)?;
         write(&tx, &receipt)?;
         tx.commit().map_err(storage_error)
     }

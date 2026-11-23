@@ -9,11 +9,11 @@ use dolores_core::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio_util::sync::CancellationToken;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
 };
+use tokio_util::sync::CancellationToken;
 
 const MAX_RECEIPT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CACHED_VERSIONS: usize = 512;
@@ -95,6 +95,15 @@ impl Cache {
             return Err("Choose an exact plugin content digest.".into());
         }
         Ok(self.root.join("content").join(digest).join("payload"))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn verified_receipt_digest(&self, snapshot: &Snapshot) -> Result<String, String> {
+        self.verify(snapshot)?;
+        // Derive the expected bytes from the installation snapshot, independent
+        // of any subsequent change to the on-disk receipt.
+        let bytes = serde_json::to_vec(&Receipt::from(snapshot)).map_err(error)?;
+        Ok(format!("{:x}", Sha256::digest(bytes)))
     }
 
     pub fn retained_stages(&self) -> Result<Vec<String>, String> {

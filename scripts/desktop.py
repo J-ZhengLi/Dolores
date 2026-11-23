@@ -115,6 +115,10 @@ def registrant_alias(app=APP):
 
 def build(args):
     platform = platform_name()
+    if args.dsh_runtime:
+        if platform != 'windows' or args.diagnostic:
+            raise ValueError('A bundled DSH runtime needs a normal Windows desktop build.')
+        checked([sys.executable, ROOT / 'scripts/stage-dsh-runtime.py', '--verify', args.dsh_runtime])
     flutter = flutter_path(args.flutter_sdk)
     # Invalidate before work: a failed or partial build cannot inherit normal identity.
     BUILD_STATE.unlink(missing_ok=True)
@@ -171,10 +175,29 @@ def build(args):
     if platform == 'windows':
         shutil.copy2(ROOT / 'target/release/dolores-desktop-helper.exe', destination)
         shutil.copy2(ROOT / 'target/release/dolores-update-launcher.exe', destination)
+        install_dsh_runtime(destination, args.dsh_runtime)
     stat = executable().stat()
     BUILD_STATE.write_text(json.dumps({'entry': entry, 'size': stat.st_size,
                                       'modifiedNs': stat.st_mtime_ns}), encoding='utf-8')
     print(f'Built {entry} desktop entry: {executable()} (use the complete bundle).')
+
+
+def install_dsh_runtime(destination, source):
+    runtime = destination / 'dsh-runtime'
+    build_root = (APP / 'build/windows').resolve()
+    if not destination.resolve().is_relative_to(build_root) or runtime.resolve() != destination.resolve() / runtime.name:
+        raise ValueError('DSH runtime destination is outside the owned Windows build.')
+    if not runtime.exists() and source is None:
+        return
+    if runtime.exists() and not (runtime / 'DEPENDENCIES.json').is_file():
+        raise ValueError('An unknown directory occupies the DSH runtime location.')
+    if source is not None and source.resolve().is_relative_to(destination.resolve()):
+        raise ValueError('Select a staged DSH runtime outside the Windows build directory.')
+    if runtime.exists():
+        shutil.rmtree(runtime)
+    if source is not None:
+        shutil.copytree(source, runtime)
+        checked([sys.executable, ROOT / 'scripts/stage-dsh-runtime.py', '--verify', runtime])
 
 
 def process_identity(pid, terminate_expected=None):
@@ -333,6 +356,7 @@ def main():
     builder = commands.add_parser('build')
     builder.add_argument('--flutter-sdk')
     builder.add_argument('--cmake')
+    builder.add_argument('--dsh-runtime', type=Path, help='Include a verified staged DSH runtime in the Windows build.')
     builder.add_argument('--generator', default='Visual Studio 18 2026')
     builder.add_argument('--diagnostic', choices=['smoke', 'restart', 'history', 'workspace', 'source-control', 'terminal', 'windows', 'terminal-input'])
     starter = commands.add_parser('launch')

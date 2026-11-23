@@ -1,9 +1,9 @@
 //! Inert ecosystem package inspection. Execution and installation are separate.
 pub mod acquisition;
+mod build;
 pub mod cache;
 pub(crate) mod host;
-mod build;
-mod manifests;
+pub(super) mod manifests;
 pub(crate) mod resources;
 mod tree;
 

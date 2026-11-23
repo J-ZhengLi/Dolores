@@ -2,6 +2,109 @@
 use serde::{Deserialize, Serialize};
 
 pub const VERSION: u32 = 1;
+pub const PLUGIN_EVENT_BYTES: usize = 64 * 1024;
+pub const PLUGIN_EVENT_BATCH: usize = 128;
+pub const PLUGIN_TURN_INPUTS: usize = 16;
+
+/// A native-issued segment within one installation's disposable projection.
+pub struct PluginJournal<'a> {
+    pub segment: &'a str,
+    pub session: &'a str,
+    pub installation: &'a str,
+    pub revision: u32,
+    pub epoch: u64,
+}
+
+/// Native authority for an installation-owned mount or admitted turn.
+pub struct PluginScope<'a> {
+    pub session: &'a str,
+    pub installation: &'a str,
+    pub revision: u32,
+    pub epoch: u64,
+    pub run: Option<&'a Lease>,
+}
+
+impl<'a> PluginJournal<'a> {
+    pub fn reader(&self) -> PluginScope<'a> {
+        PluginScope {
+            session: self.session,
+            installation: self.installation,
+            revision: self.revision,
+            epoch: self.epoch,
+            run: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginEventRef {
+    pub segment: String,
+    pub sequence: u32,
+}
+
+/// One member of an initial DSH inbox claim, in provider input order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginTurnInput {
+    pub message: String,
+    pub text: String,
+    pub event: PluginEventRef,
+}
+
+pub fn plugin_turn_text(inputs: &[PluginTurnInput]) -> Result<String, String> {
+    if inputs.is_empty() || inputs.len() > PLUGIN_TURN_INPUTS {
+        return Err(
+            "A DSH turn can claim 1–16 inbox messages. Edit pending input before retrying.".into(),
+        );
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut bytes = (inputs.len() - 1) * 2;
+    let segment = &inputs[0].event.segment;
+    for input in inputs {
+        identifier(&input.message)?;
+        if input.event.segment != *segment
+            || !ids.insert(&input.message)
+            || input.text.trim().is_empty()
+        {
+            return Err(
+                "A DSH turn needs distinct nonempty inbox messages from one journal.".into(),
+            );
+        }
+        bytes = bytes.saturating_add(input.text.len());
+        if bytes > crate::MAX_INPUT_BYTES {
+            return Err(
+                "Pending DSH inputs exceed 16 KiB together. Edit the inbox before retrying.".into(),
+            );
+        }
+    }
+    Ok(inputs
+        .iter()
+        .map(|input| input.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n"))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginEventPage {
+    pub events: Vec<serde_json::Value>,
+    pub before: Option<PluginEventRef>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct PluginInbox {
+    pub next_step: Vec<serde_json::Value>,
+    pub next_turn: Vec<serde_json::Value>,
+}
+
+pub struct PluginHistoryTurn {
+    pub receipt: Receipt,
+    pub text: String,
+    pub created_at: i64,
+    pub messages: Vec<serde_json::Value>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -100,6 +203,10 @@ pub struct Lease {
     pub input_key: String,
     pub payload_digest: String,
     pub binding_revision: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_event: Option<PluginEventRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_inputs: Vec<PluginTurnInput>,
 }
 
 /// Provenance attached atomically to the existing native input queue.
@@ -111,6 +218,8 @@ pub struct InputOrigin {
     pub message: String,
     pub source: SourceIdentity,
     pub digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_event: Option<PluginEventRef>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,10 +325,25 @@ impl Lease {
             SourceIdentity::Desktop { profile } => format!("desktop:{profile}"),
             SourceIdentity::Schedule { schedule, .. } => format!("schedule:{schedule}"),
             SourceIdentity::Im { binding, .. } => format!("im:{binding}"),
+            SourceIdentity::Plugin { installation, .. } => {
+                format!("plugin:{installation}:{}", b.session)
+            }
             _ => String::new(),
         };
         if self.source_key != source_key {
             return Err("Conversation source namespace does not match its identity.".into());
+        }
+        if !self.plugin_inputs.is_empty() {
+            if !matches!(b.source, SourceIdentity::Plugin { .. })
+                || self.plugin_inputs.len() < 2
+                || !self.plugin_inputs.iter().any(|input| {
+                    input.message == self.input_key
+                        && Some(&input.event) == self.plugin_event.as_ref()
+                })
+            {
+                return Err("Grouped DSH input does not match the primary inbox receipt.".into());
+            }
+            plugin_turn_text(&self.plugin_inputs)?;
         }
         match &b.source {
             SourceIdentity::Desktop { profile } => identifier(profile)?,
@@ -252,11 +376,24 @@ impl Lease {
                     );
                 }
             }
-            SourceIdentity::Plugin { .. } | SourceIdentity::Import { .. } => {
-                return Err(
-                    "Plugin output and imported history cannot submit authenticated human input."
-                        .into(),
-                );
+            SourceIdentity::Plugin {
+                installation,
+                revision,
+            } => {
+                identifier(installation)?;
+                if b.installation.as_ref() != Some(installation)
+                    || b.installation_revision != Some(*revision)
+                    || *revision == 0
+                    || self.binding_revision.is_some()
+                    || b.accounting_owner != format!("plugin:{installation}")
+                {
+                    return Err(
+                        "Plugin input needs its current native installation authority.".into(),
+                    );
+                }
+            }
+            SourceIdentity::Import { .. } => {
+                return Err("Imported history cannot submit authenticated input.".into());
             }
         }
         Ok(())

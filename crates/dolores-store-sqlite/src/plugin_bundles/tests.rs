@@ -73,6 +73,368 @@ fn installed() -> Installation {
     }
 }
 
+fn installed_dsh() -> Installation {
+    let mut plugin = installed();
+    plugin.ecosystem = Ecosystem::Dsh;
+    let manifest = &mut plugin.versions[0].snapshot.manifest;
+    manifest.ecosystem = Ecosystem::Dsh;
+    manifest.format = "dsh-package-2026-10".into();
+    plugin
+}
+
+#[test]
+fn plugin_storage_caps_and_version_checks_leave_a_reopenable_snapshot() {
+    use dolores_core::plugin_state::{Operation, Owner, Unit};
+    use serde_json::json;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("state.db");
+    let store = SqliteStore::open(&path).unwrap();
+    store.create("chat").unwrap();
+    let epoch = store.recover_conversations().unwrap();
+    let mut plugin = installed_dsh();
+    store.save_plugin_installation(&plugin, None).unwrap();
+    let installation = plugin.id.clone();
+    let mut owner = Owner {
+        installation: &installation,
+        session: "chat",
+        revision: 1,
+        epoch,
+        run: None,
+    };
+    let mut unit = Unit {
+        name: "domain".into(),
+        version: 1,
+        tables: vec!["rows".into()],
+        has_global: false,
+        compatible_versions: vec![],
+    };
+    let put = |key: &str, value| Operation::Put {
+        table: "rows".into(),
+        key: key.into(),
+        value,
+    };
+    store
+        .plugin_state(&owner, &unit, put("kept", json!("original")))
+        .unwrap();
+    assert_eq!(
+        store
+            .plugin_state(&owner, &unit, put("kept", json!("x".repeat(128 * 1024))))
+            .unwrap_err()
+            .code,
+        "malformed-medium"
+    );
+    unit.version = 2;
+    assert_eq!(
+        store
+            .plugin_state(&owner, &unit, Operation::Load)
+            .unwrap_err()
+            .code,
+        "version-mismatch"
+    );
+    unit.compatible_versions = vec![1];
+    store
+        .plugin_state(
+            &owner,
+            &unit,
+            Operation::Delete {
+                table: "rows".into(),
+                keys: vec!["absent".into()],
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        store.plugin_state(&owner, &unit, Operation::Load).unwrap()["tables"]["rows"]["kept"],
+        "original"
+    );
+    unit.version = 1;
+    unit.compatible_versions.clear();
+    assert!(store.plugin_state(&owner, &unit, Operation::Load).is_ok());
+    plugin.revision = 2;
+    store.save_plugin_installation(&plugin, Some(1)).unwrap();
+    assert_eq!(
+        store
+            .plugin_state(&owner, &unit, put("kept", json!("stale")))
+            .unwrap_err()
+            .code,
+        "closed"
+    );
+    drop(store);
+    let reopened = SqliteStore::open(&path).unwrap();
+    owner.revision = 2;
+    owner.epoch = reopened.recover_conversations().unwrap();
+    assert_eq!(
+        reopened
+            .plugin_state(&owner, &unit, Operation::Load)
+            .unwrap()["tables"]["rows"]["kept"],
+        "original"
+    );
+    reopened
+        .remove_plugin_installation(&installation, 2)
+        .unwrap();
+    assert_eq!(
+        reopened
+            .plugin_state(&owner, &unit, Operation::Load)
+            .unwrap_err()
+            .code,
+        "closed"
+    );
+    plugin.id = "fresh-installation".into();
+    plugin.revision = 1;
+    reopened.save_plugin_installation(&plugin, None).unwrap();
+    owner.installation = &plugin.id;
+    owner.revision = 1;
+    assert_eq!(
+        reopened
+            .plugin_state(&owner, &unit, Operation::Load)
+            .unwrap()["tables"]["rows"],
+        json!({})
+    );
+}
+
+#[test]
+fn plugin_journal_rotates_atomically_and_keeps_event_references() {
+    use crate::plugin_events::{flush_with_limit, PAGE_EVENTS};
+    use dolores_core::conversation::PluginJournal;
+    use serde_json::json;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("state.db");
+    let store = SqliteStore::open(&path).unwrap();
+    store.create("chat").unwrap();
+    let epoch = store.recover_conversations().unwrap();
+    let plugin = installed_dsh();
+    store.save_plugin_installation(&plugin, None).unwrap();
+
+    let journal = PluginJournal {
+        segment: "original-journal",
+        session: "chat",
+        installation: &plugin.id,
+        revision: plugin.revision,
+        epoch,
+    };
+    let base = 100;
+    let event = |seq| {
+        json!({"seq":seq,"time":3,"type":"agent/inbox/spliced",
+        "data":{"target":"next-turn","start":0,"removedCount":u32::from(seq != base),
+            "inserted":[{"id":"input","role":"user","content":[{"type":"text","text":"fixture"}]}]}})
+    };
+    let limit = event(base).to_string().len();
+    {
+        let mut db = store.lock().unwrap();
+        assert_eq!(
+            flush_with_limit(&mut db, &journal, base, &[event(base)], limit).unwrap(),
+            base + 1
+        );
+        db.execute_batch(
+            "DROP TABLE plugin_inbox_heads;
+             DROP INDEX plugin_event_partitions;
+             ALTER TABLE plugin_event_segments DROP COLUMN journal;
+             PRAGMA user_version=56;",
+        )
+        .unwrap();
+    }
+    drop(store);
+    let store = SqliteStore::open(&path).unwrap();
+    assert_eq!(
+        store.read_plugin_inbox(&journal).unwrap().next_turn[0]["id"],
+        "input"
+    );
+    {
+        let mut db = store.lock().unwrap();
+        assert!(flush_with_limit(
+            &mut db,
+            &journal,
+            base,
+            &[event(base + 1), event(base + 3)],
+            limit
+        )
+        .is_err());
+        let partitions: usize = db
+            .query_row("SELECT count(*) FROM plugin_event_segments", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(partitions, 1);
+
+        let end = base + PAGE_EVENTS as u32;
+        let accepted: Vec<_> = (base..=end).map(event).collect();
+        assert_eq!(
+            flush_with_limit(&mut db, &journal, base, &accepted, limit).unwrap(),
+            end + 1
+        );
+        assert_eq!(
+            flush_with_limit(&mut db, &journal, base, &accepted, limit).unwrap(),
+            end + 1
+        );
+        let mut changed = event(base);
+        changed["time"] = json!(4);
+        assert!(flush_with_limit(&mut db, &journal, base, &[changed], limit).is_err());
+    }
+    store
+        .check_plugin_event(&journal, base, "input", "fixture")
+        .unwrap();
+    store
+        .check_plugin_event(&journal, base + 1, "input", "fixture")
+        .unwrap();
+
+    drop(store);
+    let reopened = SqliteStore::open(&path).unwrap();
+    let new_epoch = reopened.recover_conversations().unwrap();
+    let reader = PluginJournal {
+        segment: "reopened-journal",
+        epoch: new_epoch,
+        ..journal
+    };
+    let first = reopened.read_plugin_events(&reader, None, false).unwrap();
+    assert_eq!(first.events.len(), PAGE_EVENTS);
+    assert!(first
+        .events
+        .iter()
+        .all(|item| item["segment"] == "original-journal"));
+    let second = reopened
+        .read_plugin_events(&reader, first.before.as_ref(), false)
+        .unwrap();
+    assert_eq!(
+        second.events,
+        vec![json!({"segment":"original-journal","event":event(base)})]
+    );
+    assert!(second.before.is_none());
+    assert!(reopened
+        .check_plugin_event(&reader, base, "input", "fixture")
+        .is_err());
+}
+
+#[test]
+fn grouped_plugin_admission_requires_all_durable_members_and_reserves_their_ids() {
+    use dolores_core::conversation::{
+        PluginEventRef, PluginJournal, PluginTurnInput, SourceIdentity,
+    };
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    let (profile, store, mut lease, mut run) = crate::conversation_tests::fixture();
+    let plugin = installed_dsh();
+    store.save_plugin_installation(&plugin, None).unwrap();
+    let journal = PluginJournal {
+        segment: "grouped-journal",
+        session: "chat",
+        installation: &plugin.id,
+        revision: plugin.revision,
+        epoch: lease.execution.epoch,
+    };
+    let proof = |sequence| PluginEventRef {
+        segment: journal.segment.into(),
+        sequence,
+    };
+    let event = |seq, id: &str, text: &str| {
+        json!({"seq":seq,"time":3,"type":"agent/inbox/spliced",
+            "data":{"target":if id == "primary" { "next-turn" } else { "next-step" },"start":0,"removedCount":0,
+                "inserted":[{"id":id,"role":"user","source":{"kind":"user"},
+                "content":[{"type":"text","text":text}]}]}})
+    };
+    store
+        .flush_plugin_events(&journal, 0, &[event(0, "primary", "wake")])
+        .unwrap();
+    lease.source_key = format!("plugin:{}:chat", plugin.id);
+    lease.execution.accounting_owner = format!("plugin:{}", plugin.id);
+    lease.execution.installation = Some(plugin.id.clone());
+    lease.execution.installation_revision = Some(plugin.revision);
+    lease.execution.source = SourceIdentity::Plugin {
+        installation: plugin.id.clone(),
+        revision: plugin.revision,
+    };
+    lease.input_key = "primary".into();
+    lease.plugin_event = Some(proof(0));
+    lease.plugin_inputs = vec![
+        PluginTurnInput {
+            message: "idle".into(),
+            text: "idle note".into(),
+            event: proof(1),
+        },
+        PluginTurnInput {
+            message: "primary".into(),
+            text: "wake".into(),
+            event: proof(0),
+        },
+    ];
+    run.input = "idle note\n\nwake".into();
+    let digest = |text: &str| format!("sha256:{:x}", Sha256::digest(text.as_bytes()));
+    lease.payload_digest = digest(&run.input);
+    let error = store.begin_conversation_run(&run, &lease).unwrap_err();
+    assert!(error.contains("Flush the DSH inbox event"), "{error}");
+    assert!(store.runs("chat").unwrap().is_empty());
+    assert!(store
+        .conversation_receipt(&lease.source_key, "primary")
+        .unwrap()
+        .is_none());
+
+    store
+        .flush_plugin_events(&journal, 0, &[event(1, "idle", "idle note")])
+        .unwrap();
+    let remove = json!({"seq":2,"time":4,"type":"agent/inbox/spliced",
+        "data":{"target":"next-step","start":0,"removedCount":1,"inserted":[]}});
+    let mut invalid = event(3, "uncommitted", "Do not publish.");
+    invalid["data"]["start"] = json!(42);
+    assert!(store
+        .flush_plugin_events(&journal, 0, &[remove.clone(), invalid])
+        .is_err());
+    assert_eq!(
+        store.read_plugin_inbox(&journal).unwrap().next_step[0]["id"],
+        "idle"
+    );
+    store.flush_plugin_events(&journal, 0, &[remove]).unwrap();
+    let error = store.begin_conversation_run(&run, &lease).unwrap_err();
+    assert!(error.contains("removed or replaced"), "{error}");
+    assert!(store.runs("chat").unwrap().is_empty());
+    store
+        .flush_plugin_events(&journal, 0, &[event(3, "idle", "idle note")])
+        .unwrap();
+    lease.plugin_inputs[0].event = proof(3);
+    store.begin_conversation_run(&run, &lease).unwrap();
+    assert_eq!(
+        store
+            .conversation_receipt(&lease.source_key, "primary")
+            .unwrap()
+            .unwrap()
+            .lease
+            .plugin_inputs,
+        lease.plugin_inputs
+    );
+    let mut survivor = event(4, "survivor", "Keep for an explicit wake.");
+    survivor["data"]["start"] = json!(1);
+    store.flush_plugin_events(&journal, 0, &[survivor]).unwrap();
+    drop(store);
+
+    let store = SqliteStore::open(&profile.path().join("conversation.db")).unwrap();
+    lease.execution.epoch = store.recover_conversations().unwrap();
+    let retry_journal = PluginJournal {
+        segment: "retry-journal",
+        epoch: lease.execution.epoch,
+        ..journal
+    };
+    let recovered = store.read_plugin_inbox(&retry_journal).unwrap();
+    assert_eq!(recovered.next_step.len(), 1);
+    assert_eq!(recovered.next_step[0]["id"], "survivor");
+    assert!(recovered.next_turn.is_empty());
+    store
+        .flush_plugin_events(&retry_journal, 0, &[event(0, "idle", "idle note")])
+        .unwrap();
+    run.id = uuid::Uuid::new_v4().to_string();
+    run.input = "idle note".into();
+    lease.execution.run = run.id.clone();
+    lease.input_key = "idle".into();
+    lease.payload_digest = digest(&run.input);
+    lease.plugin_event = Some(PluginEventRef {
+        segment: retry_journal.segment.into(),
+        sequence: 0,
+    });
+    lease.plugin_inputs.clear();
+    let error = store.begin_conversation_run(&run, &lease).unwrap_err();
+    assert!(error.contains("already owns a native input"), "{error}");
+    assert_eq!(store.runs("chat").unwrap().len(), 1);
+}
+
 #[test]
 fn upgrade_disable_remove_and_reopen_keep_each_run_on_its_original_version() {
     let directory = tempfile::tempdir().unwrap();

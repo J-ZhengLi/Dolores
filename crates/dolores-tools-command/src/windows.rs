@@ -3,6 +3,7 @@ use std::{
     fs::File,
     io::{self, Read},
     mem::{size_of, size_of_val, ManuallyDrop},
+    num::NonZeroU32,
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
         io::{AsRawHandle, FromRawHandle},
@@ -286,7 +287,17 @@ pub fn spawn_stdio(
     root: &Path,
     env: &[(String, String)],
 ) -> Result<(Running, File, File, File), String> {
-    spawn_stdio_inner(executable, args, root, env, None, None)
+    spawn_stdio_inner(executable, args, root, env, None, None, None)
+}
+pub fn spawn_capped_stdio(
+    executable: &Path,
+    args: &[String],
+    root: &Path,
+    env: &[(String, String)],
+    cap: NonZeroU32,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<(Running, File, File, File), String> {
+    spawn_stdio_inner(executable, args, root, env, None, Some(cancel), Some(cap))
 }
 pub(crate) fn spawn_isolated(
     lease: crate::isolation::Lease,
@@ -296,7 +307,15 @@ pub(crate) fn spawn_isolated(
 ) -> Result<(Running, File, File, File), String> {
     let executable = lease.executable();
     let root = lease.workspace();
-    spawn_stdio_inner(&executable, args, &root, env, Some(lease), Some(cancel))
+    spawn_stdio_inner(
+        &executable,
+        args,
+        &root,
+        env,
+        Some(lease),
+        Some(cancel),
+        None,
+    )
 }
 fn spawn_stdio_inner(
     executable: &Path,
@@ -305,6 +324,7 @@ fn spawn_stdio_inner(
     env: &[(String, String)],
     mut isolation: Option<crate::isolation::Lease>,
     cancel: Option<&tokio_util::sync::CancellationToken>,
+    cap: Option<NonZeroU32>,
 ) -> Result<(Running, File, File, File), String> {
     let (stdout, out_write) = pipe()?;
     let (stderr, err_write) = pipe()?;
@@ -322,6 +342,10 @@ fn spawn_stdio_inner(
     }
     let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if let Some(cap) = cap {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        limits.BasicLimitInformation.ActiveProcessLimit = cap.get();
+    }
     if unsafe {
         SetInformationJobObject(
             job.0,
@@ -395,7 +419,12 @@ fn spawn_stdio_inner(
     // job. Cancellation here must revoke grants without running user code.
     if cancel.is_some_and(|c| c.is_cancelled()) {
         running.stop_checked();
-        return Err("Isolation setup stopped. No child was launched.".into());
+        return Err(if cap.is_some() {
+            "Process setup stopped. No child was launched."
+        } else {
+            "Isolation setup stopped. No child was launched."
+        }
+        .into());
     }
     if unsafe { ResumeThread(thread.0) } == u32::MAX {
         running.stop();

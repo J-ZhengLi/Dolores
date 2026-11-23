@@ -116,6 +116,21 @@ impl ToolApproval for RunApproval {
                 return Ok(true);
             }
         }
+        #[cfg(windows)]
+        if request.name.starts_with(crate::dsh_prompt::TOOL_PREFIX) {
+            if let Some(log) = &self.log {
+                log.record(
+                    None,
+                    "dshToolReviewUnavailable",
+                    json!({
+                        "callId":request.call_id, "name":request.name, "target":request.target,
+                        "reason":"This plugin-owned turn has no interactive tool review surface.",
+                    }),
+                )
+                .await?;
+            }
+            return Ok(false);
+        }
         if let Some(log) = &self.log {
             log.record(
                 Some(dolores_core::RunState::WaitingForApproval),

@@ -24,6 +24,8 @@ mod mcp;
 mod memory;
 mod model_details;
 mod planning;
+mod plugin_events;
+mod plugin_state;
 mod scheduling;
 mod side_conversations;
 mod skill_packages;
@@ -37,7 +39,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const SCHEMA_VERSION: i64 = 54;
+pub const SCHEMA_VERSION: i64 = 60;
 pub struct SqliteStore {
     connection: Mutex<Connection>,
 }
@@ -334,6 +336,24 @@ impl SqliteStore {
         if version < 54 {
             plugin_bundles::migrate(&connection)?;
         }
+        if version < 55 {
+            plugin_events::migrate(&connection)?;
+        }
+        if version < 56 {
+            plugin_events::index_history(&connection)?;
+        }
+        if version < 57 {
+            plugin_events::partition_journals(&connection)?;
+        }
+        if version < 58 {
+            conversation::index_plugin_turn_inputs(&connection)?;
+        }
+        if version < 59 {
+            plugin_events::index_inbox(&connection)?;
+        }
+        if version < 60 {
+            plugin_state::migrate(&connection)?;
+        }
         Ok(Self {
             connection: Mutex::new(connection),
         })
@@ -344,6 +364,13 @@ impl SqliteStore {
 }
 
 impl SessionStore for SqliteStore {
+    fn plugin_installation(
+        &self,
+        id: &str,
+    ) -> Result<Option<dolores_core::plugin_bundles::Installation>, String> {
+        self.read_plugin_installation(id)
+    }
+
     fn plugin_installations(
         &self,
         root: &str,
@@ -373,7 +400,11 @@ impl SessionStore for SqliteStore {
     fn recover_plugin_bundle_pins(&self) -> Result<(), String> {
         self.clear_plugin_bundle_pins()
     }
-    fn unused_plugin_bundles(&self, digests: &[String], archive: bool) -> Result<Vec<String>, String> {
+    fn unused_plugin_bundles(
+        &self,
+        digests: &[String],
+        archive: bool,
+    ) -> Result<Vec<String>, String> {
         self.unused_plugin_resources(digests, archive)
     }
     fn plugin_bundle_referenced(&self, digest: &str, archive: bool) -> Result<bool, String> {
@@ -417,6 +448,55 @@ impl SessionStore for SqliteStore {
     ) -> Result<Option<dolores_core::conversation::Receipt>, String> {
         self.read_conversation_receipt(source, input)
     }
+    fn recent_plugin_conversation_inputs(
+        &self,
+        source: &str,
+        revision: u32,
+    ) -> Result<Vec<dolores_core::conversation::PluginHistoryTurn>, String> {
+        self.read_recent_plugin_conversation_inputs(source, revision)
+    }
+    fn flush_plugin_events(
+        &self,
+        journal: &dolores_core::conversation::PluginJournal<'_>,
+        base: u32,
+        events: &[serde_json::Value],
+    ) -> Result<u32, String> {
+        plugin_events::flush(&mut *self.lock()?, journal, base, events)
+    }
+    fn read_plugin_journals(
+        &self,
+        reader: &dolores_core::conversation::PluginScope<'_>,
+        before: Option<&dolores_core::conversation::PluginEventRef>,
+        records_only: bool,
+    ) -> Result<dolores_core::conversation::PluginEventPage, String> {
+        plugin_events::read(&*self.lock()?, reader, before, records_only)
+    }
+    fn plugin_state(
+        &self,
+        owner: &dolores_core::plugin_state::Owner<'_>,
+        unit: &dolores_core::plugin_state::Unit,
+        operation: dolores_core::plugin_state::Operation,
+    ) -> Result<serde_json::Value, dolores_core::plugin_state::Error> {
+        let mut connection = self
+            .lock()
+            .map_err(|message| dolores_core::plugin_state::Error::new("unknown-state", message))?;
+        plugin_state::apply(&mut connection, owner, unit, operation)
+    }
+    fn read_plugin_inbox(
+        &self,
+        journal: &dolores_core::conversation::PluginJournal<'_>,
+    ) -> Result<dolores_core::conversation::PluginInbox, String> {
+        plugin_events::read_inbox(&*self.lock()?, journal)
+    }
+    fn check_plugin_event(
+        &self,
+        journal: &dolores_core::conversation::PluginJournal<'_>,
+        seq: u32,
+        message: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        plugin_events::check_input(&*self.lock()?, journal, seq, message, text)
+    }
     fn begin_conversation_run(
         &self,
         run: &dolores_core::RunSnapshot,
@@ -429,6 +509,15 @@ impl SessionStore for SqliteStore {
     }
     fn check_conversation(&self, lease: &dolores_core::conversation::Lease) -> Result<(), String> {
         self.check_conversation_input(lease)
+    }
+    fn queue_plugin_steering(
+        &self,
+        lease: &dolores_core::conversation::Lease,
+        message: &str,
+        text: &str,
+        event: &dolores_core::conversation::PluginEventRef,
+    ) -> Result<dolores_core::harness_task::TaskInput, String> {
+        self.enqueue_plugin_steering(lease, message, text, event)
     }
     fn stop_conversation(&self, run: &str, epoch: u64) -> Result<(), String> {
         self.stop_conversation_input(run, epoch)

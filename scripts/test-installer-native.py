@@ -1,6 +1,7 @@
 """Diagnostic Inno lifecycle: isolated app ID, shortcuts, install path and synthetic data."""
 import argparse
 import ctypes
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -52,7 +53,7 @@ def wait_cleanup(installed, data, purge):
 
 def exercise(archive, directory, compiler, rapid_reinstall=False):
     root = installer.fresh(directory)
-    installer.module('package-windows').verify_archive(archive)
+    manifest = installer.module('package-windows').verify_archive(archive)
     root.mkdir(parents=True)
     with zipfile.ZipFile(archive) as bundle:
         bundle.extractall(root / 'payload')
@@ -79,11 +80,19 @@ def exercise(archive, directory, compiler, rapid_reinstall=False):
          installer.ROOT / 'packaging/windows/dolores.iss'])
     setup = root / f'Dolores-{version}-windows-x64-setup.exe'
     installed = root / 'installed'
+    installed_files = manifest['files'] if not rapid_reinstall else {
+        path.name: manifest['files'][path.name] for path in payload.iterdir()
+    }
     def install(case):
         run([setup, '/CURRENTUSER', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
              '/DIR=' + str(installed), '/TASKS=', '/LOG=' + str(root / (case + '-install.log'))])
-        if not (installed / 'dolores_flutter.exe').is_file():
-            raise ValueError('Fixture installation is incomplete.')
+        for name, record in installed_files.items():
+            member = installed / name
+            if not member.is_file() or member.stat().st_size != record['bytes']:
+                raise ValueError('Fixture installation is missing or changed: ' + name)
+            with member.open('rb') as stream:
+                if hashlib.file_digest(stream, 'sha256').hexdigest() != record['sha256']:
+                    raise ValueError('Installed file differs from the verified ZIP: ' + name)
         executable = registered_uninstaller(installed, identity)
         print(f'{case}: registered fixture uninstaller {executable.name}', flush=True)
     def uninstall(case, purge=False, refused=False):
@@ -130,6 +139,7 @@ def exercise(archive, directory, compiler, rapid_reinstall=False):
     assert not data.exists() and (outside / 'retain.txt').is_file()
     result = {'ok': True, 'diagnosticInstaller': True, 'productionCheckboxInteraction': False,
               'rapidReinstall': rapid_reinstall, 'completePayload': not rapid_reinstall,
+              'verifiedInstalledFiles': len(installed_files),
               'cases': ['current-user installation', 'silent data retention', 'locked-data refusal',
                         'junction refusal', 'explicit synthetic purge recovery']}
     (root / 'RESULT.json').write_text(json.dumps(result, indent=2), encoding='utf-8')

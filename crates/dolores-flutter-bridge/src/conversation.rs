@@ -6,10 +6,24 @@ use dolores_core::conversation::{
 };
 use sha2::{Digest, Sha256};
 
-/// Constructed by a native channel client after resolving its host-owned binding.
-pub(super) struct Submission {
-    pub binding: contract::ChannelBinding,
-    pub message: String,
+/// Constructed by the native owner after resolving its scoped input authority.
+pub(super) enum Submission {
+    Channel {
+        binding: contract::ChannelBinding,
+        message: String,
+    },
+    #[cfg(windows)]
+    Plugin {
+        installation: String,
+        revision: u32,
+        session: String,
+        message: String,
+        event: contract::PluginEventRef,
+        inputs: Vec<contract::PluginTurnInput>,
+        dependencies: Vec<(String, u32)>,
+        lifetime: CancellationToken,
+        prompt: Option<dsh_prompt::Route>,
+    },
 }
 
 struct Preparing {
@@ -97,6 +111,17 @@ pub(super) struct Start {
 }
 
 impl Engine {
+    pub(super) fn conversation_scope(&self, session: &str) -> Result<String, String> {
+        if let Some(record) = worktrees::record_for_chat(self.store.as_ref(), session)? {
+            Ok(record.root)
+        } else {
+            Ok(self
+                .store
+                .workspace(session)?
+                .root
+                .unwrap_or_else(|| format!("session:{session}")))
+        }
+    }
     pub(super) fn start_conversation(
         &self,
         active: &mut run_journal::RunCoordinator,
@@ -107,6 +132,16 @@ impl Engine {
         submission: Option<Submission>,
     ) -> Result<Value, String> {
         let channel_input = submission.is_some();
+        #[cfg(windows)]
+        let dsh_prompt = match &submission {
+            Some(Submission::Plugin { prompt, .. }) => prompt.clone(),
+            _ => None,
+        };
+        let dependencies = match &submission {
+            #[cfg(windows)]
+            Some(Submission::Plugin { dependencies, .. }) => dependencies.clone(),
+            _ => vec![],
+        };
         let Start {
             desktop_handoff,
             desktop_capture,
@@ -156,15 +191,7 @@ impl Engine {
                 Some(created["session"]["id"].as_str().unwrap().to_owned())
             }
         };
-        let scope =
-            match worktrees::record_for_chat(self.store.as_ref(), session.as_deref().unwrap())? {
-                Some(record) => record.root,
-                None => self
-                    .store
-                    .workspace(session.as_deref().unwrap())?
-                    .root
-                    .unwrap_or_else(|| format!("session:{}", session.as_deref().unwrap())),
-            };
+        let scope = self.conversation_scope(session.as_deref().unwrap())?;
         let worktree_pins = self.pin_worktree(session.as_deref().unwrap())?;
         active.check_scope(id, &scope)?;
         if self
@@ -368,7 +395,11 @@ impl Engine {
         // interprets intent in the user's language without keyword routing.
         let scheduling_available = scheduled.is_none() && desktop_capture.is_none();
         let run_id = uuid::Uuid::new_v4().to_string();
-        let cancel = CancellationToken::new();
+        let cancel = match &submission {
+            #[cfg(windows)]
+            Some(Submission::Plugin { lifetime, .. }) => lifetime.child_token(),
+            _ => CancellationToken::new(),
+        };
         let compatibility = if scheduled.is_none() && desktop_capture.is_none() {
             Some(Arc::new(self.codex_snapshot(session.as_deref())?))
         } else {
@@ -747,21 +778,64 @@ impl Engine {
             self.store.begin_run(&snapshot)?;
             None
         } else {
-            let (source, source_key, input_key, binding_revision, accounting_owner, memory_scope) =
-                if let Some(submission) = submission {
-                    let binding = submission.binding;
+            let (
+                source,
+                source_key,
+                input_key,
+                binding_revision,
+                accounting_owner,
+                memory_scope,
+                plugin_event,
+                plugin_inputs,
+            ) = match submission {
+                Some(Submission::Channel { binding, message }) => {
                     if binding.session != snapshot.thread || !binding.enabled {
                         return Err("Channel input does not match its native conversation.".into());
                     }
                     (
-                        binding.source(submission.message.clone()),
+                        binding.source(message.clone()),
                         format!("im:{}", binding.id),
-                        submission.message,
+                        message,
                         Some(binding.revision),
                         binding.principal,
                         binding.memory_scope,
+                        None,
+                        vec![],
                     )
-                } else if let Some(occurrence) = &scheduled {
+                }
+                #[cfg(windows)]
+                Some(Submission::Plugin {
+                    installation,
+                    revision,
+                    session,
+                    message,
+                    event,
+                    inputs,
+                    ..
+                }) => {
+                    if session != snapshot.thread {
+                        return Err("Plugin input does not match its native conversation.".into());
+                    }
+                    let accounting = format!("plugin:{installation}");
+                    (
+                        SourceIdentity::Plugin {
+                            installation,
+                            revision,
+                        },
+                        format!("{accounting}:{session}"),
+                        message,
+                        None,
+                        accounting,
+                        MemoryScope {
+                            kind: MemoryKind::Private,
+                            id: "local-profile".into(),
+                        },
+                        Some(event),
+                        inputs,
+                    )
+                }
+                None if scheduled.is_some() => {
+                    let occurrence = scheduled.as_ref().unwrap();
                     (
                         SourceIdentity::Schedule {
                             schedule: occurrence.task.clone(),
@@ -775,22 +849,33 @@ impl Engine {
                             kind: MemoryKind::Private,
                             id: "local-profile".into(),
                         },
-                    )
-                } else {
-                    (
-                        SourceIdentity::Desktop {
-                            profile: "local-profile".into(),
-                        },
-                        "desktop:local-profile".into(),
-                        run_id.clone(),
                         None,
-                        "local-profile".into(),
-                        MemoryScope {
-                            kind: MemoryKind::Private,
-                            id: "local-profile".into(),
-                        },
+                        vec![],
                     )
-                };
+                }
+                None => (
+                    SourceIdentity::Desktop {
+                        profile: "local-profile".into(),
+                    },
+                    "desktop:local-profile".into(),
+                    run_id.clone(),
+                    None,
+                    "local-profile".into(),
+                    MemoryScope {
+                        kind: MemoryKind::Private,
+                        id: "local-profile".into(),
+                    },
+                    None,
+                    vec![],
+                ),
+            };
+            let (installation, installation_revision) = match &source {
+                SourceIdentity::Plugin {
+                    installation,
+                    revision,
+                } => (Some(installation.clone()), Some(*revision)),
+                _ => (None, None),
+            };
             let lease = Lease {
                 execution: ExecutionBinding {
                     version: contract::VERSION,
@@ -798,8 +883,8 @@ impl Engine {
                     session: snapshot.thread.clone(),
                     run: run_id.clone(),
                     parent_run: snapshot.parent_run.clone(),
-                    installation: None,
-                    installation_revision: None,
+                    installation,
+                    installation_revision,
                     epoch: self.conversation_epoch,
                     permission_revision: self
                         .store
@@ -812,6 +897,8 @@ impl Engine {
                 input_key,
                 payload_digest: format!("sha256:{:x}", Sha256::digest(input.as_bytes())),
                 binding_revision,
+                plugin_event,
+                plugin_inputs,
             };
             self.store.begin_conversation_run(&snapshot, &lease)?;
             log.conversation
@@ -834,7 +921,26 @@ impl Engine {
                 )?
                 .revision,
             policy: effective.permissions.clone(),
+            installation: log.conversation.get().and_then(|lease| {
+                lease
+                    .execution
+                    .installation
+                    .clone()
+                    .zip(lease.execution.installation_revision)
+            }),
+            dependencies,
         });
+        #[cfg(windows)]
+        if let Some(route) = dsh_prompt {
+            log.dsh_prompt
+                .set(dsh_prompt::Binding {
+                    route,
+                    guard: dispatch_guard.clone(),
+                    model: model.clone(),
+                    uncertain_tool: Default::default(),
+                })
+                .map_err(|_| "DSH prompt already has a native owner.")?;
+        }
         let command_owner = supervised_commands.map(|commands| {
             command_sessions::Live::new(
                 commands,
@@ -855,18 +961,7 @@ impl Engine {
                 }) as Arc<dyn dolores_core::ToolPlugin>
             })
             .collect();
-        let guard = Arc::new(permissions::PermissionGuard {
-            store: self.store.clone(),
-            session: session.clone().unwrap(),
-            revision: self
-                .store
-                .scoped_settings(
-                    dolores_core::SettingsScope::Thread,
-                    session.as_deref().unwrap(),
-                )?
-                .revision,
-            policy: effective.permissions.clone(),
-        });
+        let guard = dispatch_guard;
         let approval = Arc::new(RunApproval {
             policy: Some(guard.clone()),
             id,
@@ -1001,6 +1096,7 @@ impl Engine {
             let planning_session=session.clone();
             let finishing_goal=goal_binding.clone();
             let permit = admission.acquire(id, &cancel).await.and_then(|permit| {
+                permissions::check_dependencies(store.as_ref(), &guard.session, &guard.dependencies)?;
                 if let Some(lease)=log.conversation.get() {store.admit_conversation(lease)?;}
                 if let Some(session)=&session {
                     if let Some(record)=worktrees::record_for_chat(store.as_ref(),session)? {worktree_git::validate_ready(&record)?;}
@@ -1167,6 +1263,17 @@ pub(super) async fn execute(
         mut tools,
         approval,
     } = request;
+    #[cfg(windows)]
+    let dsh_prompt = log
+        .as_ref()
+        .filter(|log| log.dsh_prompt.get().is_some())
+        .map(dsh_prompt::NativePrompt);
+    #[cfg(windows)]
+    let step_prompt = dsh_prompt
+        .as_ref()
+        .map(|prompt| prompt as &dyn dolores_core::StepPrompt);
+    #[cfg(not(windows))]
+    let step_prompt: Option<&dyn dolores_core::StepPrompt> = None;
     if planning.planning {
         tools.retain(|t| dolores_core::planning::inspection_tool(&t.spec().name));
     }
@@ -1452,7 +1559,12 @@ pub(super) async fn execute(
         || log
             .as_ref()
             .and_then(|log| log.conversation.get())
-            .is_some_and(|lease| matches!(lease.execution.source, SourceIdentity::Im { .. }))
+            .is_some_and(|lease| {
+                matches!(
+                    lease.execution.source,
+                    SourceIdentity::Im { .. } | SourceIdentity::Plugin { .. }
+                )
+            })
         || goal.is_some()
         || queued_delivery
         || resume_run.as_ref().is_some_and(|source| {
@@ -1653,6 +1765,24 @@ pub(super) async fn execute(
         ))
         .await;
     }
+    let (context, tokens) = match step_prompt.filter(|_| tools.is_empty()) {
+        Some(prompt) => {
+            let mut context = context;
+            let contribution = prompt.prepare(1, cancel.clone()).await?;
+            if !contribution.tools.is_empty() {
+                return Err("DSH tool registration requires a native tool run.".into());
+            }
+            contribution.apply_system(&mut context[0].content);
+            contribution.apply_context(&mut context.last_mut().unwrap().content);
+            dolores_core::prepare_token_context(
+                context,
+                &specs,
+                provider.context_window_tokens(),
+                settings.unwrap_or_default(),
+            )?
+        }
+        None => (context, tokens),
+    };
     let assets = attachments::image_assets(store.as_ref(), &session, &context, &recalled_images)?;
     let provider = if assets.is_empty() {
         provider
@@ -1760,7 +1890,7 @@ pub(super) async fn execute(
         let running = async {
             let (events, mut receiver) = mpsc::channel(32);
             let plugins = tools;
-            let request = dolores_core::run_agent_with_shared_budget(
+            let request = dolores_core::run_agent_with_step_prompt(
                 provider.as_ref(),
                 context,
                 &plugins,
@@ -1770,6 +1900,7 @@ pub(super) async fn execute(
                 task,
                 shared.clone(),
                 false,
+                step_prompt,
             );
             tokio::pin!(request);
             let reply = loop {
@@ -1961,6 +2092,9 @@ pub(super) async fn execute(
     // The adapter deadline alone cannot run while this host awaits a full UI
     // queue. Bound streaming AND delivery, excluding history reads and commit.
     let streaming = async {
+        if let Some(prompt) = step_prompt {
+            prompt.check()?;
+        }
         let (sender, mut receiver) = mpsc::channel(32);
         let request = stream_chat_reply(provider.as_ref(), context, sender, cancel.clone());
         tokio::pin!(request);

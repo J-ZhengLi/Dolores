@@ -240,7 +240,7 @@ impl Engine {
             _ => return Err("This operation is unavailable to a channel client.".into()),
         }
         Ok((
-            conversation::Submission {
+            conversation::Submission::Channel {
                 binding,
                 message: context.message.clone(),
             },
@@ -251,8 +251,13 @@ impl Engine {
 
 impl Client<'_> {
     fn next_id(&self) -> Result<u64, String> {
-        self.engine
-            .next_conversation_id
+        self.engine.next_owned_conversation_id()
+    }
+}
+
+impl Engine {
+    pub(super) fn next_owned_conversation_id(&self) -> Result<u64, String> {
+        self.next_conversation_id
             .try_update(
                 std::sync::atomic::Ordering::SeqCst,
                 std::sync::atomic::Ordering::SeqCst,
@@ -262,6 +267,9 @@ impl Client<'_> {
                 "Conversation client IDs exhausted. Restart Dolores after saving work.".into()
             })
     }
+}
+
+impl Client<'_> {
     pub(super) fn call(&self, request: Request) -> Result<Value, String> {
         use dolores_core::harness_task::{InputEdit, InputMode};
         let (message, operation) = match request {

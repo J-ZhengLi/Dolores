@@ -296,6 +296,54 @@ fn component(
     })
 }
 
+pub(crate) const DSH_ENTRYPOINT: &str = "dsh-entrypoint";
+
+fn js_entry_paths(tree: &Tree, manifest: &Value) -> Vec<String> {
+    fn visit(value: &Value, found: &mut Vec<String>) {
+        match value {
+            Value::String(entry) => {
+                if let Ok(entry) = path(entry) {
+                    found.push(entry);
+                }
+            }
+            Value::Array(entries) => entries.iter().for_each(|entry| visit(entry, found)),
+            Value::Object(entries) => entries.values().for_each(|entry| visit(entry, found)),
+            _ => {}
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Some(exports) = manifest.get("exports").filter(|value| !value.is_null()) {
+        if let Some(entry) = exports.get(".") {
+            visit(entry, &mut candidates);
+        } else if !exports
+            .as_object()
+            .is_some_and(|keys| keys.keys().any(|key| key.starts_with('.')))
+        {
+            visit(exports, &mut candidates);
+        }
+    } else {
+        if let Some(main) = manifest["main"].as_str() {
+            let main = main.strip_prefix("./").unwrap_or(main);
+            candidates.extend([
+                main.into(),
+                format!("{main}.js"),
+                format!("{main}/index.js"),
+            ]);
+        }
+        candidates.push("index.js".into());
+    }
+    candidates.retain(|entry| {
+        [".js", ".mjs", ".cjs"]
+            .iter()
+            .any(|suffix| entry.ends_with(suffix))
+            && dolores_core::skill_packages::validate_path(entry).is_ok()
+            && tree.get(entry).is_some()
+    });
+    candidates.sort_unstable();
+    candidates.dedup();
+    candidates
+}
+
 fn dsh(tree: &Tree) -> Result<Manifest, String> {
     let root = json_file(tree, "package.json")?;
     let mut manifest = base(Ecosystem::Dsh, "dsh-package-2026-10", "package.json", &root)?;
@@ -343,17 +391,51 @@ fn dsh(tree: &Tree) -> Result<Manifest, String> {
         .and_then(|v| v.get("bundle"))
         .and_then(|v| v.get("patch"));
     if let Some(patch) = patch {
-        paths.push(path(
-            patch
-                .as_str()
-                .ok_or("DSH bundle patch must be a relative path.")?,
-        )?);
+        paths = match patch {
+            Value::String(value) => vec![path(value)?],
+            Value::Array(values) if !values.is_empty() && values.len() <= 32 => values
+                .iter()
+                .map(|value| {
+                    path(
+                        value
+                            .as_str()
+                            .ok_or("DSH bundle patch paths must be strings.")?,
+                    )
+                })
+                .collect::<Result<_, String>>()?,
+            _ => return Err(
+                "DSH bundle patch must be one relative path or an ordered list of up to 32 paths."
+                    .into(),
+            ),
+        };
     }
-    let missing = paths.iter().find(|p| tree.get(p).is_none());
-    manifest.components.push(Component { kind: ComponentKind::Services, name: "dsh".into(),
-        reason: missing.map(|p| format!("DSH bundle patch {p} is missing. Choose a complete package."))
-            .unwrap_or_else(|| "DSH service activation requires the versioned JavaScript host. Package inspection does not execute its entrypoints.".into()),
-        paths, declaration: root.get("dsh").cloned().unwrap_or_else(|| json!({})), support: Support::Unavailable });
+    let entry_paths = if patch.is_none() {
+        js_entry_paths(tree, &root)
+    } else {
+        vec![]
+    };
+    if entry_paths.is_empty() {
+        let missing = paths.iter().find(|p| tree.get(p).is_none());
+        manifest.components.push(Component { kind: ComponentKind::Services, name: "dsh".into(),
+            reason: missing.map(|p| format!("DSH bundle patch {p} is missing. Choose a complete package."))
+                .unwrap_or_else(|| "DSH service activation requires the versioned JavaScript host. Package inspection does not execute its entrypoints.".into()),
+            paths, declaration: root.get("dsh").cloned().unwrap_or_else(|| json!({})), support: Support::Unavailable });
+    } else {
+        manifest.components.push(Component {
+            kind: ComponentKind::Services,
+            name: DSH_ENTRYPOINT.into(),
+            paths: entry_paths,
+            declaration: root
+                .get("exports")
+                .or_else(|| root.get("main"))
+                .cloned()
+                .unwrap_or(Value::Null),
+            support: Support::Unavailable,
+            reason:
+                "Start services to load the reviewed package root with its default configuration."
+                    .into(),
+        });
+    }
     if let Some(client) = root.get("dsh").and_then(|v| v.get("client")) {
         manifest.components.push(Component { kind: ComponentKind::Client, name: "client".into(), paths: vec![],
             declaration: client.clone(), support: Support::Unavailable,

@@ -108,6 +108,23 @@ impl RunCoordinator {
     pub fn get_mut(&mut self, id: u64) -> Option<&mut Run> {
         self.runs.get_mut(&id)
     }
+    pub fn poll(&mut self, id: u64) -> Vec<Value> {
+        let Some(run) = self.get_mut(id) else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        for _ in 0..32 {
+            match run.events.try_recv() {
+                Ok(event) => events.push(event),
+                Err(_) => break,
+            }
+        }
+        if events.iter().any(|event| event["type"] == "done") {
+            self.remove(id);
+        }
+        events
+    }
+
     pub fn cancel_session(&self, session: &str) {
         for run in self
             .runs
@@ -164,6 +181,8 @@ pub(super) fn lock_directory(directory: &Path) -> Result<File, String> {
 }
 pub(super) struct RunLog {
     pub conversation: std::sync::OnceLock<dolores_core::conversation::Lease>,
+    #[cfg(windows)]
+    pub dsh_prompt: std::sync::OnceLock<crate::dsh_prompt::Binding>,
     pub unsaved_answer: Mutex<Option<String>>,
     store: Arc<dyn SessionStore>,
     pub id: String,
@@ -178,6 +197,8 @@ impl RunLog {
     pub fn new(store: Arc<dyn SessionStore>, id: String) -> Arc<Self> {
         Arc::new(Self {
             conversation: Default::default(),
+            #[cfg(windows)]
+            dsh_prompt: Default::default(),
             unsaved_answer: Mutex::new(None),
             store,
             id,

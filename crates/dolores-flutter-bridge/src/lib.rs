@@ -33,6 +33,16 @@ mod desktop;
 mod desktop_access;
 mod desktop_control;
 mod desktop_recovery;
+#[cfg(windows)]
+mod dsh_agent;
+#[cfg(windows)]
+mod dsh_host;
+#[cfg(windows)]
+mod dsh_model;
+#[cfg(windows)]
+mod dsh_prompt;
+#[cfg(windows)]
+pub mod dsh_transport;
 mod editor;
 mod experience;
 #[cfg(test)]
@@ -182,6 +192,10 @@ struct Engine {
     skill_review: Mutex<Option<skills::SkillReview>>,
     package_review: Mutex<Option<skill_packages::Review>>,
     plugin_management: Arc<Mutex<plugin_bundles::host::State>>,
+    #[cfg(windows)]
+    dsh_runtime: Option<PathBuf>,
+    #[cfg(windows)]
+    dsh_hosts: Mutex<dsh_host::Registry>,
     skill_draft_review: Arc<Mutex<Option<skill_drafts::DraftReview>>>,
     global_skills_directory: Option<PathBuf>,
     memory_review: Arc<Mutex<Option<memory_suggestions::MemoryReview>>>,
@@ -197,7 +211,7 @@ struct Engine {
     native_startup: Option<PathBuf>,
     native_leaving: std::sync::atomic::AtomicBool,
 }
-static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
+static ENGINE: OnceLock<Result<Arc<Engine>, String>> = OnceLock::new();
 
 #[derive(Deserialize)]
 #[serde(tag = "command", rename_all = "camelCase")]
@@ -1108,6 +1122,10 @@ impl Engine {
             skill_review: Mutex::new(None),
             package_review: Mutex::new(None),
             plugin_management: Arc::new(Mutex::new(Default::default())),
+            #[cfg(windows)]
+            dsh_runtime: None,
+            #[cfg(windows)]
+            dsh_hosts: Default::default(),
             skill_draft_review: Arc::new(Mutex::new(None)),
             global_skills_directory: None,
             memory_review: Arc::new(Mutex::new(None)),
@@ -1233,7 +1251,7 @@ impl Engine {
             },
             Command::LifecycleHooks {session,request}=>return self.hooks_call(&session,request,&active),
             Command::SkillPackages{session,scope,request}=>return self.package_call(&session,scope,request,&active),
-            Command::PluginBundles{session,scope,request}=>return self.plugin_bundle_call(&session,scope,request),
+            Command::PluginBundles{session,scope,request}=>{drop(active);return self.plugin_bundle_call(&session,scope,request);},
             Command::Attention{request}=>return self.attention_call(request,&active),
             Command::History{request}=>{
                 if matches!(request,history_search::Request::Rebuild) {
@@ -1292,8 +1310,8 @@ impl Engine {
                     }
                 }
                 if matches!(edit,dolores_core::harness_task::InputEdit::Resume{..}) && active.has_session(&session) {return Err("Wait for the stopped run to finish before resuming.".into());}
-                if let (Some(submission),dolores_core::harness_task::InputEdit::Enqueue{text,..})=(&submission,&edit) {
-                    return Ok(json!(self.store.queue_channel_input(&submission.binding,&submission.message,text)?));
+                if let (Some(conversation::Submission::Channel { binding, message }),dolores_core::harness_task::InputEdit::Enqueue{text,..})=(&submission,&edit) {
+                    return Ok(json!(self.store.queue_channel_input(binding,message,text)?));
                 }
                 return task_inputs::edit(self.store.as_ref(), &session, edit, &active);
             },
@@ -1382,26 +1400,7 @@ impl Engine {
             Command::HarnessSource { source, start_line, line_count, checkout } => return introspection::source(&json!({"source":source,"startLine":start_line.unwrap_or(1),"lineCount":line_count.unwrap_or(60)}).to_string(), checkout.as_deref()),
             Command::DraftAttachments{session}=>return Ok(json!(self.store.draft_attachments(&session)?)),
             Command::AttachmentPreview{session,digest}=>return self.attachment_preview(&session,&digest),
-            Command::Poll { id } => {
-                let Some(run) = active.get_mut(id) else {
-                    return Ok(json!([]));
-                };
-                let mut events = Vec::new();
-                let mut done = false;
-                for _ in 0..32 {
-                    match run.events.try_recv() {
-                        Ok(event) => {
-                            done |= event["type"] == "done";
-                            events.push(event);
-                        }
-                        Err(_) => break,
-                    }
-                }
-                if done {
-                    active.remove(id);
-                }
-                return Ok(json!(events));
-            }
+            Command::Poll { id } => return Ok(json!(active.poll(id))),
             Command::ApproveTool { id, call_id, allow } => {
                 let run = active
                     .get(id)
@@ -1597,7 +1596,7 @@ impl Engine {
             if binding.source(origin.message.clone()) != origin.source {
                 return Err("Queued message no longer matches its verified source.".into());
             }
-            Some(conversation::Submission {
+            Some(conversation::Submission::Channel {
                 binding,
                 message: origin.message.clone(),
             })
@@ -2456,7 +2455,7 @@ async fn forward(
         result = output.send(event) => result.map_err(|_| "Conversation window closed.".into()),
     }
 }
-fn initialize() -> Result<Engine, String> {
+fn initialize() -> Result<Arc<Engine>, String> {
     let directory = match std::env::var_os("DOLORES_DATA_DIR") {
         Some(value) => {
             let path = PathBuf::from(value);
@@ -2487,6 +2486,12 @@ fn initialize() -> Result<Engine, String> {
     engine.workspace_directory = Some(directory.join("workspaces"));
     engine.codex_compatibility = codex_compat::Settings::open(&directory)?;
     #[cfg(windows)]
+    {
+        engine.dsh_runtime = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|directory| directory.join("dsh-runtime")));
+    }
+    #[cfg(windows)]
     match dolores_tools_command::isolation::Host::open(&directory.join("isolation")) {
         Ok(host) => {
             *engine
@@ -2516,7 +2521,7 @@ fn initialize() -> Result<Engine, String> {
             .join(".agents")
             .join("skills"),
     });
-    Ok(engine)
+    Ok(Arc::new(engine))
 }
 fn reply(input: &[u8]) -> Value {
     let result = serde_json::from_slice::<Command>(input)
@@ -2535,6 +2540,9 @@ fn reply(input: &[u8]) -> Value {
                 return Err("Invalid bridge request size.".into());
             }
             match ENGINE.get_or_init(initialize) {
+                #[cfg(windows)]
+                Ok(engine) => engine.call_with_dsh(command),
+                #[cfg(not(windows))]
                 Ok(engine) => engine.call(command),
                 Err(error) => Err(error.clone()),
             }

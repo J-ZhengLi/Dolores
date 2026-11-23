@@ -8,6 +8,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 sys.dont_write_bytecode=True
@@ -51,14 +52,107 @@ class PackageTests(unittest.TestCase):
     def notices(self,directory,bundle):
         result=directory/'notices';result.mkdir()
         text=b'SYNTHETIC MIT license fixture, not a real dependency audit.'
+        files=packaging.payload_files(bundle)
+        runtime={name:packaging.dsh.sha(path) for name,path in files.items()}
         inventory={'format':1,'platform':'windows-x64','components':[
             {'name':'synthetic','source':'https://example.invalid','notices':[{'file':'LICENSE'}]}],
-            'runtime':{n:hashlib.sha256((bundle/n).read_bytes()).hexdigest() for n in packaging.RUNTIME},
-            'inputs':{n:hashlib.sha256((packaging.ROOT/n).read_bytes()).hexdigest() for n in packaging.AUDIT_INPUTS},
+            'runtime':runtime,
+            'inputs':packaging.audit_inputs(runtime),
             'noticesSha256':hashlib.sha256(text).hexdigest()}
+        if packaging.DSH_PREFIX+packaging.dsh.INVENTORY in runtime:
+            for name,path in (
+                ('Node.js',packaging.dsh.NODE_NOTICE),
+                ('DSH inbox projection','runtime/vendor/LICENSE'),
+                ('@standard-schema/spec','node_modules/@standard-schema/spec/LICENSE'),
+            ):
+                inventory['components'].append({
+                    'name':name,'source':'https://example.invalid','category':'DSH runtime',
+                    'notices':[{'file':path,'sha256':runtime[packaging.DSH_PREFIX+path]}],
+                })
         (result/'DEPENDENCIES.json').write_text(json.dumps(inventory),encoding='utf-8')
         (result/'THIRD-PARTY-NOTICES.txt').write_bytes(text)
         return result
+
+    def dsh_fixture(self,directory,bundle):
+        source=directory/'dsh-source'
+        runtime=bundle/packaging.dsh.RUNTIME_DIR
+        name='@standard-schema/spec'
+        entry='node_modules/'+name
+        dependency={'name':name,'version':'1.0.0','integrity':'sha512-fixture',
+                    'resolved':'https://registry.npmjs.org/fixture/-/fixture-1.0.0.tgz'}
+        files={
+            'node.exe':(bundle/'dolores_flutter.exe').read_bytes(),
+            packaging.dsh.NODE_NOTICE:b'public synthetic Node notice',
+            entry+'/package.json':json.dumps(dependency).encode(),
+            entry+'/LICENSE':b'public synthetic dependency notice',
+            entry+'/dist/index.js':b'',
+        }
+        baseline={'node':{'version':'fixture','sha256':hashlib.sha256(files['node.exe']).hexdigest()},
+                  'corePackages':[dependency]}
+        for path in packaging.dsh.ENTRYPOINTS:
+            data=b'public synthetic DSH source'
+            if path=='baseline.json': data=json.dumps(baseline).encode()
+            if path=='package-lock.json': data=json.dumps({'packages':{'':{},entry:dependency}}).encode()
+            original=source/path
+            original.parent.mkdir(parents=True,exist_ok=True)
+            original.write_bytes(data)
+            files[path]=data
+        for path,data in files.items():
+            member=runtime/path
+            member.parent.mkdir(parents=True,exist_ok=True)
+            member.write_bytes(data)
+        checksum={path:hashlib.sha256(data).hexdigest() for path,data in files.items()}
+        (runtime/packaging.dsh.INVENTORY).write_text(json.dumps({
+            'schema':1,'node':'fixture','files':checksum,
+            'packages':[{'package':name,'version':'1.0.0','integrity':'sha512-fixture','notices':[entry+'/LICENSE']}],
+        }),encoding='utf-8')
+        return patch.multiple(packaging.dsh,SOURCE=source,NODE_LICENSE=checksum[packaging.dsh.NODE_NOTICE])
+
+    def test_expected_dsh_subtree_and_empty_shipped_member(self):
+        with tempfile.TemporaryDirectory(dir=packaging.ROOT/'output') as temp:
+            directory=Path(temp)
+            bundle=self.fixture(directory)
+            with self.dsh_fixture(directory,bundle):
+                staged=directory/'runtime'
+                count=packaging.stage_runtime(bundle,staged)
+                notices=self.notices(directory,staged)
+                archive=packaging.package(staged,directory/'release',notices)
+                manifest=packaging.verify_archive(archive)
+                self.assertEqual(len(manifest['files']),count+len(packaging.DOCUMENTS))
+                empty,=packaging.DSH_EMPTY_FILES
+                self.assertEqual(manifest['files'][empty]['bytes'],0)
+                self.assertTrue((staged/empty).is_file())
+
+                # Rewrite the outer manifest so the nested inventory has to catch these changes.
+                for label,replacement in (('missing',None),('changed',b'changed')):
+                    with zipfile.ZipFile(archive) as original,zipfile.ZipFile(directory/(label+'.zip'),'w') as damaged:
+                        records=dict(manifest['files'])
+                        for name in records.copy():
+                            raw=original.read(packaging.PREFIX+name)
+                            if name==empty:
+                                if replacement is None:
+                                    del records[name]
+                                    continue
+                                raw=replacement
+                                records[name]={'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest()}
+                            damaged.writestr(packaging.info(name),raw)
+                        damaged.writestr(packaging.info('MANIFEST.json'),json.dumps(dict(manifest,files=records)))
+                    with self.subTest(label=label),self.assertRaisesRegex(ValueError,'staging inventory'):
+                        packaging.verify_archive(directory/(label+'.zip'))
+
+                (staged/empty).unlink()
+                with self.assertRaisesRegex(ValueError,'staging inventory'):
+                    packaging.stage_runtime(staged,directory/'refused')
+                self.assertFalse((directory/'refused').exists())
+
+    def test_dsh_rejects_unsafe_windows_member_paths(self):
+        for paths in (
+            {'node_modules/pkg/../file'}, {'node_modules/pkg/COM1.js'},
+            {'node_modules/Pkg/start.js','node_modules/pkg/end.js'},
+            {'node_modules/pkg/foo','node_modules/pkg/foo/bar'},
+        ):
+            with self.subTest(paths=paths),self.assertRaises(ValueError):
+                packaging.dsh.validate_paths(paths)
 
     def test_complete_archive_hashes_and_no_overwrite(self):
         with tempfile.TemporaryDirectory(dir=packaging.ROOT/'output') as temp:

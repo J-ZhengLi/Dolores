@@ -43,6 +43,18 @@ pub(crate) enum Request {
         digest: String,
         enabled: bool,
     },
+    StartServices {
+        id: String,
+        revision: u32,
+    },
+    StopServices {
+        id: String,
+        revision: u32,
+    },
+    ServiceStatus {
+        id: String,
+        revision: u32,
+    },
     SetSkill {
         id: String,
         revision: u32,
@@ -136,35 +148,52 @@ fn status(plugin: &Installation) -> &'static str {
         .skills
         .iter()
         .any(|s| !plugin.disabled_skills.contains(&s.name));
-    if !available {
+    if !available && !has_services(plugin, version) {
         "unavailable"
     } else if !plugin.enabled {
         "installed"
-    } else if version
-        .snapshot
-        .manifest
-        .components
-        .iter()
-        .any(|c| c.support == Support::Unavailable)
+    } else if has_services(plugin, version)
+        || version
+            .snapshot
+            .manifest
+            .components
+            .iter()
+            .any(|c| c.support == Support::Unavailable)
     {
         "partial"
     } else {
         "active"
     }
 }
+fn has_services(plugin: &Installation, version: &Version) -> bool {
+    plugin.ecosystem == Ecosystem::Dsh
+        && version
+            .snapshot
+            .manifest
+            .components
+            .iter()
+            .any(|component| {
+                component.kind == ComponentKind::Services && !component.paths.is_empty()
+            })
+}
+
 fn view(plugin: &Installation) -> Value {
     json!({"installation":plugin,"status":status(plugin),"qualification":"unverified"})
 }
 
 impl Engine {
-    fn plugin_profile(&self) -> Result<PathBuf, String> {
+    #[cfg(not(windows))]
+    fn stop_stale_dsh_services(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    pub(crate) fn plugin_profile(&self) -> Result<PathBuf, String> {
         self.workspace_directory
             .as_ref()
             .and_then(|p| p.parent())
             .map(PathBuf::from)
             .ok_or("Owned plugin storage is unavailable in this host.".into())
     }
-    fn plugin_root(&self, session: &str, scope: SkillScope) -> Result<String, String> {
+    pub(crate) fn plugin_root(&self, session: &str, scope: SkillScope) -> Result<String, String> {
         match scope {
             SkillScope::Global => Ok(GLOBAL_ROOT.into()),
             SkillScope::Project => self
@@ -174,7 +203,12 @@ impl Engine {
                 .ok_or("Choose a working project or Global plugins.".into()),
         }
     }
-    fn plugin_selected(&self, root: &str, id: &str, revision: u32) -> Result<Installation, String> {
+    pub(crate) fn plugin_selected(
+        &self,
+        root: &str,
+        id: &str,
+        revision: u32,
+    ) -> Result<Installation, String> {
         let plugin = self
             .store
             .plugin_installations(root)?
@@ -328,7 +362,20 @@ impl Engine {
                     .store
                     .plugin_installations(&root)?
                     .iter()
-                    .map(view)
+                    .map(|plugin| {
+                        let mut value = view(plugin);
+                        value["hasDshServices"] = json!(has_services(
+                            plugin,
+                            plugin
+                                .active()
+                                .unwrap_or_else(|| plugin.versions.last().unwrap())
+                        ));
+                        #[cfg(windows)]
+                        {
+                            value["services"] = self.dsh_service_status(&plugin.id);
+                        }
+                        value
+                    })
                     .collect::<Vec<_>>();
                 let mut unused = Vec::new();
                 for kind in [CachedKind::Content, CachedKind::Archive] {
@@ -345,7 +392,7 @@ impl Engine {
                 }
                 Ok(
                     json!({"plugins":plugins,"scope":scope,"recovery":cache.retained_stages()?,
-                    "unused":unused,"installationOnly":true}),
+                    "unused":unused,"installationOnly":false}),
                 )
             }
             Request::Inspect { ecosystem, source } => {
@@ -593,7 +640,19 @@ impl Engine {
                     .ok_or("Plugin revision exhausted.")?;
                 self.store.save_plugin_installation(&plugin,expected).map_err(|error|format!("{error} Verified files remain. Retry Install to save the reviewed version."))?;
                 job.review = None;
+                self.stop_stale_dsh_services(&plugin.id)?;
                 Ok(view(&plugin))
+            }
+            Request::StartServices { id, revision } | Request::StopServices { id, revision } => {
+                self.plugin_selected(&root, &id, revision)?;
+                Err("Executable DSH services require an owned Windows desktop runtime.".into())
+            }
+            Request::ServiceStatus { id, revision } => {
+                self.plugin_selected(&root, &id, revision)?;
+                #[cfg(windows)]
+                return Ok(self.dsh_service_status(&id));
+                #[cfg(not(windows))]
+                return Ok(json!({"state":"unavailable"}));
             }
             Request::Activate {
                 id,
@@ -601,6 +660,10 @@ impl Engine {
                 digest,
                 enabled,
             } => {
+                let _storage = self
+                    .plugin_management
+                    .lock()
+                    .map_err(|_| "Plugin management is unavailable.")?;
                 let mut plugin = self.plugin_selected(&root, &id, revision)?;
                 let version = plugin
                     .versions
@@ -608,14 +671,18 @@ impl Engine {
                     .find(|v| v.snapshot.digest == digest)
                     .ok_or("Choose an exact installed plugin version.")?;
                 Cache::open(&profile)?.verify(&version.snapshot)?;
-                if enabled && version.snapshot.manifest.skills.is_empty() {
-                    return Err("This plugin has no portable skills. Its executable services are unavailable until their compatibility host is qualified.".into());
+                if enabled
+                    && version.snapshot.manifest.skills.is_empty()
+                    && !has_services(&plugin, version)
+                {
+                    return Err("This plugin declares no portable skills or supported DSH service entrypoints.".into());
                 }
                 plugin.active_digest = Some(digest);
                 plugin.enabled = enabled;
                 plugin.revision += 1;
                 self.store
                     .save_plugin_installation(&plugin, Some(revision))?;
+                self.stop_stale_dsh_services(&id)?;
                 Ok(view(&plugin))
             }
             Request::SetSkill {
@@ -624,6 +691,10 @@ impl Engine {
                 name,
                 enabled,
             } => {
+                let _storage = self
+                    .plugin_management
+                    .lock()
+                    .map_err(|_| "Plugin management is unavailable.")?;
                 let mut plugin = self.plugin_selected(&root, &id, revision)?;
                 if !plugin
                     .active()
@@ -639,6 +710,7 @@ impl Engine {
                 plugin.revision += 1;
                 self.store
                     .save_plugin_installation(&plugin, Some(revision))?;
+                self.stop_stale_dsh_services(&id)?;
                 Ok(view(&plugin))
             }
             Request::ForgetVersion {
@@ -666,6 +738,7 @@ impl Engine {
                 plugin.revision += 1;
                 self.store
                     .save_plugin_installation(&plugin, Some(revision))?;
+                self.stop_stale_dsh_services(&id)?;
                 let warnings = self.collect_plugin_version(&Cache::open(&profile)?, &removed);
                 Ok(json!({"plugin":view(&plugin),"warnings":warnings}))
             }
@@ -675,6 +748,7 @@ impl Engine {
                     .lock()
                     .map_err(|_| "Plugin management is unavailable.")?;
                 let plugin = self.plugin_selected(&root, &id, revision)?;
+                self.stop_stale_dsh_services(&id)?;
                 self.store.remove_plugin_installation(&id, revision)?;
                 let cache = Cache::open(&profile)?;
                 let warnings = plugin

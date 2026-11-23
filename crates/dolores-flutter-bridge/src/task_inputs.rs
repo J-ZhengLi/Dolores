@@ -84,7 +84,7 @@ impl SteeringApproval {
             .filter(|v| {
                 v.mode == InputMode::Steer
                     && v.state == InputState::Pending
-                    && (!(state.suspended || state.recovery_required)
+                    && (!(state.suspended || state.recovery_required || v.is_plugin_steering())
                         || v.run.as_deref() == Some(self.run.as_str()))
             })
             .collect())
@@ -175,7 +175,7 @@ pub(super) fn next(store: &dyn SessionStore, session: &str) -> Result<TaskInput,
     state
         .entries
         .into_iter()
-        .filter(|v| v.state == InputState::Pending)
+        .filter(|v| v.state == InputState::Pending && !v.is_plugin_steering())
         .min_by_key(|v| (v.mode != InputMode::Steer, v.position))
         .ok_or_else(|| "No pending instruction. Refresh the queue.".into())
 }

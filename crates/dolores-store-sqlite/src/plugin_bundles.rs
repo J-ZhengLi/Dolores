@@ -1,24 +1,26 @@
 use super::*;
-use dolores_core::plugin_bundles::{Binding, Installation, MAX_INSTALLATIONS, MAX_RECORD_BYTES};
+use dolores_core::plugin_bundles::{
+    Binding, Ecosystem, Installation, MAX_INSTALLATIONS, MAX_RECORD_BYTES,
+};
 use rusqlite::TransactionBehavior;
 
 pub(super) fn migrate(connection: &Connection) -> Result<(), String> {
     connection
         .execute_batch(
             "BEGIN IMMEDIATE;
-        CREATE TABLE plugin_installations (
+        CREATE TABLE IF NOT EXISTS plugin_installations (
             id TEXT PRIMARY KEY, root TEXT NOT NULL, namespace TEXT NOT NULL,
             revision INTEGER NOT NULL CHECK(revision>0),
             data TEXT NOT NULL CHECK(length(CAST(data AS BLOB))<=33554432),
             UNIQUE(root,namespace));
-        CREATE TABLE plugin_pin_groups (owner TEXT PRIMARY KEY, roots TEXT NOT NULL);
-        CREATE TABLE plugin_bundle_pins (
+        CREATE TABLE IF NOT EXISTS plugin_pin_groups (owner TEXT PRIMARY KEY, roots TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS plugin_bundle_pins (
             owner TEXT NOT NULL REFERENCES plugin_pin_groups(owner) ON DELETE CASCADE,
             installation TEXT NOT NULL, digest TEXT NOT NULL, archive_digest TEXT,
             data TEXT NOT NULL CHECK(length(CAST(data AS BLOB))<=33554432),
             PRIMARY KEY(owner,installation));
-        CREATE INDEX plugin_bundle_pin_digest ON plugin_bundle_pins(digest);
-        CREATE INDEX plugin_bundle_pin_archive ON plugin_bundle_pins(archive_digest);
+        CREATE INDEX IF NOT EXISTS plugin_bundle_pin_digest ON plugin_bundle_pins(digest);
+        CREATE INDEX IF NOT EXISTS plugin_bundle_pin_archive ON plugin_bundle_pins(archive_digest);
         PRAGMA user_version=54; COMMIT;",
         )
         .map_err(storage_error)
@@ -31,7 +33,7 @@ fn owner_valid(owner: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn record(connection: &Connection, id: &str) -> Result<Option<Installation>, String> {
+pub(super) fn record(connection: &Connection, id: &str) -> Result<Option<Installation>, String> {
     let row: Option<(String, String, u32, String)> = connection
         .query_row(
             "SELECT root,namespace,revision,data FROM plugin_installations WHERE id=?1",
@@ -75,6 +77,13 @@ fn list(connection: &Connection, root: &str) -> Result<Vec<Installation>, String
 }
 
 impl SqliteStore {
+    pub(super) fn read_plugin_installation(
+        &self,
+        id: &str,
+    ) -> Result<Option<Installation>, String> {
+        record(&*self.lock()?, id)
+    }
+
     pub(super) fn read_plugin_installations(
         &self,
         root: &str,
@@ -144,6 +153,9 @@ impl SqliteStore {
         tx.execute("INSERT INTO plugin_installations(id,root,namespace,revision,data) VALUES(?1,?2,?3,?4,?5)
             ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,data=excluded.data",
             params![value.id, value.root, value.namespace, value.revision, raw]).map_err(storage_error)?;
+        if let Some(revision) = expected.filter(|_| value.ecosystem == Ecosystem::Dsh) {
+            crate::conversation::revoke_plugin_inputs(&tx, &value.id, revision)?;
+        }
         tx.commit().map_err(storage_error)
     }
 
@@ -163,6 +175,9 @@ impl SqliteStore {
             params![id, expected],
         )
         .map_err(storage_error)?;
+        if old.ecosystem == Ecosystem::Dsh {
+            crate::conversation::revoke_plugin_inputs(&tx, id, expected)?;
+        }
         // Run-owned pins deliberately survive deleting the installation.
         tx.commit().map_err(storage_error)
     }

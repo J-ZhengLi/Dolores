@@ -37,13 +37,17 @@ class PluginBridge implements ChatBridge {
       pending = false,
       canceled = false;
   bool needsBuild = false, built = false, retainedArchive = false;
+  bool dsh = false;
+  String services = 'stopped';
   int revision = 1;
   Map<String, dynamic> view() => {
     'status': enabled ? 'active' : 'installed',
+    if (dsh) 'hasDshServices': true,
+    if (dsh) 'services': {'state': services},
     'installation': {
       'id': 'plugin',
       'namespace': 'example',
-      'ecosystem': 'codex',
+      'ecosystem': dsh ? 'dsh' : 'codex',
       'revision': revision,
       'enabled': enabled,
       'disabledSkills': [],
@@ -137,6 +141,14 @@ class PluginBridge implements ChatBridge {
         enabled = request['enabled'] as bool;
         revision++;
         return view();
+      case 'startServices':
+        services = 'starting';
+        return {'state': services};
+      case 'serviceStatus':
+        return {'state': services};
+      case 'stopServices':
+        services = 'stopped';
+        return {'state': services};
       case 'setSkill':
         revision++;
         return view();
@@ -193,6 +205,36 @@ Future<void> tap(WidgetTester tester, Finder finder) async {
 
 void main() {
   setUpAll(loadReviewFonts);
+  testWidgets('DSH services start with chat consent and stop separately', (
+    tester,
+  ) async {
+    viewport(tester, const Size(650, 800));
+    final bridge = PluginBridge()
+      ..dsh = true
+      ..installed = true
+      ..enabled = true;
+    final key = GlobalKey();
+    await show(tester, bridge, key: key);
+    await tap(tester, find.text('example'));
+    await capture(tester, key, 'hc03-start-services');
+    await tester.tap(find.text('Start services'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('Start plugin services in this chat?'), findsOneWidget);
+    expect(
+      bridge.calls.where((c) => c['request']['action'] == 'startServices'),
+      isEmpty,
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Start services'));
+    await tester.pumpAndSettle();
+    expect(find.text('Starting services…'), findsOneWidget);
+    bridge.services = 'running';
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('Stop services'));
+    expect(find.text('Start services'), findsOneWidget);
+    expect(bridge.enabled, isTrue);
+  });
   testWidgets('reviewed build requires a separate install action', (
     tester,
   ) async {

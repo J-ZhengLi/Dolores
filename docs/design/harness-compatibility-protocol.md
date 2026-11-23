@@ -86,6 +86,58 @@ Independent pending-call tables/readers allow nested asynchronous service calls.
 Synchronous JS hooks stay in JS; do not turn them into blocking native callbacks.
 Unknown response IDs cannot complete a different request.
 
+`host.prompt` routes by installation revision, grant, session alias, journal
+segment, input message and admitted native run. Each assembly returns ordered
+sections and runtime context. The receiver validates a combined maximum of 64
+entries and 16 KiB of UTF-8 text. The worker flushes accepted events before
+returning. Dolores checks admission and current permissions again before the
+model call and records section names and digests in the run evidence. The
+callback's cancellation signal belongs to that request.
+
+The assembly may also carry a step token and up to 32 tool schemas, with a
+combined schema limit of 32 KiB. Native tool dispatch records an intent before
+calling `host.tool` with the same run identity, step token, and approved
+arguments. The worker claims each call once, checks that its definition remains
+registered, runs the pinned tool pipeline, and flushes accepted events before
+returning the correlated result. A missing tool result leaves the operation
+uncertain and stops dependent work in that run.
+
+`native.storage.apply` loads or edits one DSH storage unit under the native
+installation and mount grant. Prompt and tool callbacks also carry the
+admitted run and input identity. SQLite checks the owner and commits the
+mutation in one transaction. Each installation may retain 32 units of up to
+128 KiB each. Removal leaves the saved units under the original installation
+identity. A fresh install receives a new identity. A lost acknowledgement
+quarantines the open domain until it is closed and reloaded from SQLite.
+
+`native.model.request` describes the selected provider route and starts,
+polls or stops a text-generation job. The mount's native grant supplies the
+chat and installation even when the caller omits a DSH session ID. The native
+run record binds one request identity and reports provider counters. Bounded
+polls deliver text deltas and the settled outcome. The caller closes the job
+when it stops consuming the iterator. Cancellation or disconnect releases
+the native admission slot. Native context and model settings apply.
+
+`native.session.read` checks the installation grant, chat alias, current
+revision and any supplied native run. It returns committed events for that
+installation and chat without opening an agent, starting a model request or
+publishing events. The cursor uses the original segment and sequence.
+
+The JS peer frames each message as a four-byte unsigned big-endian byte length
+followed by a UTF-8 JSON envelope. The first envelope in each direction is
+`hello`. Later envelopes are `call`, `result`, `error`, and `cancel`,
+correlated by a monotonic positive request ID in each direction. An expired
+request's response may arrive late. It cannot settle a newer request. A transport
+cancel aborts the matching handler; services still enforce the execution binding
+before effects. The byte budget for Hello is 128 KiB. The negotiated frame budget
+must be at least 128 bytes to carry control messages. The peer closes the
+connection if its queued writes exceed 8 MiB or 128 frames. The Windows Rust
+supervisor owns a broker and its worker process tree. The Cordis worker talks to
+the broker over Node IPC. Its stdout and stderr are diagnostic streams even when
+Node code writes their raw descriptors. Ordinary wire calls expire after five
+seconds. A native consumer that retains a call beyond that deadline closes the
+connection and cancels outstanding work.
+
 The fixture's `hello/open/flush/read/claim/settle/stop/release/receipt` operations
 exercise the journal subset with synthetic IDs and fault injection. It is not a
 production API. HC01 adds native input/completion ports; HC03 checks the complete
@@ -126,6 +178,89 @@ ChannelBinding/InboundReceipt wire DTOs above. Only a verified profile owner's
 private text channel is enabled in the synthetic client. Group/other-principal
 memory isolation, authenticated remote binding, attachments and durable delivery
 remain HC05 gates. No external IM receipt or outbox guarantee follows from HC01.
+
+The HC03 factory sends an identified text input under a host-issued grant for
+one installation revision and native session. A revision change or removal
+settles outstanding receipts in the same transaction as the installation edit.
+Disconnect stops the exact live run, and native teardown releases its slot.
+Resume reconstructs recent terminal text turns from native inputs and saved
+replies for that grant. The projection is limited to the newest 16 turns and
+512 KiB. It does not dispatch a turn or expose unrelated desktop messages.
+
+Idle DSH injection updates the visible next-step inbox without waking it.
+A waking call claims any pending next-step entries in order, followed by the
+first pending follow-up. Up to 16 text messages fit in one claim, within the
+normal 16 KiB native input limit. Dolores sends their ordered text as one native
+turn and records each original message ID and inbox event in the same
+admission transaction. A failed flush leaves the claim pending. Cancel can
+retain the inbox for a later explicit wake.
+
+Active DSH steering and injection use the native task input queue. Each
+accepted message has a stable identity and remains bound to its original run.
+Dolores applies it at a native steering boundary and retains its receipt.
+Stop, revocation and run completion cancel pending steering. Interrupted
+delivery retains an uncertain receipt. Resume restores applied steering in its
+original turn and queue order from the native receipts and original inbox events.
+Cancelled and uncertain inputs remain available in native task history.
+
+The HC03 factory joins the upstream SessionStore flush barrier. Native SQLite
+stores the original JSON suffix under a segment owned by the current
+installation revision, session and native epoch. Each turn or active steering
+admission checks the committed inbox event against the exact message ID and text
+and stores its segment and sequence with the native receipt. Flush alone starts
+no work. The native host exposes scoped journal pages with the original event
+sequences and segment IDs. SQLite rotates the underlying storage at 64 MiB
+without changing the active journal ID, sequence or a saved input reference.
+Pages are ordered newest first by storage partition and sequence, with at most
+64 events and 192 KiB per page.
+
+The pinned `ctx.sessionQuery` provides listing, filtering, exact event, surface
+and trace reads over the installation's live DSH projection. For retained
+records, call `readJournal(sessionId, { before, signal })` and pass the returned
+`before` to get the next older page. Each entry carries its original
+`{ segment, event }` pair. Live event sequence numbers belong to their current
+projection and may be reused after restart. Ranked search returns an explicit
+unsupported error.
+
+Resume seeds recent turns from canonical receipts, preserving the separate
+original messages in each initial inbox claim, and up to 128 compatible
+ignorable plugin records within a separate 512 KiB budget. These records retain
+their timestamps and payloads in the projection. They receive new projection
+sequence numbers and do not publish live events or wake the inbox. References
+between restored plugin records from the same journal are remapped to those
+projection sequences. Records with references outside that retained set, and
+other event families, remain available with their original sequences in the
+journal.
+
+Resume also reconstructs the committed next-step and next-turn queues for the
+same installation revision and native chat. SQLite commits each splice and its
+inbox snapshot together. It filters messages that already have a native turn or
+steering receipt, including interrupted work whose inbox removal never reached
+the journal. The worker checkpoints the surviving messages under the new
+journal before publishing the agent. They remain idle until an explicit wake.
+The pending checkpoint has a 512 KiB budget. A failed checkpoint leaves the last
+committed inbox available for another resume.
+
+### Installed dependencies
+
+The Windows supervisor uses one worker for the chat selected when services
+start. Every installation starts through its own reviewed action. The mount
+binds declared package dependencies that already provide services in that chat
+to their exact installation revision and digest. The loader checks the requested
+version range, limits module resolution to verified files, and scopes Cordis
+service labels to the installation and its direct dependencies. Mounted
+installations have separate AgentRegistry and SessionStore instances. Normal
+agent and session events follow the dependency scope.
+
+Cordis refuses registration of the upstream pre-step, request, request-error,
+assistant-stream and turn-stopping hooks while those lifecycle points are
+unavailable. A required registration blocks activation and rolls back earlier
+mount effects. A later registration raises the same diagnostic to the caller.
+
+Stopping or changing a provider cancels dependent native work before disposing
+the provider. Native callbacks, model admission and tool dispatch recheck the
+pinned dependency revisions. A provider change requires an explicit start of
+affected services. A worker crash or unconfirmed teardown ends all its mounts.
 
 ## Acceptance, persistence and recovery
 
@@ -173,7 +308,7 @@ exceeding a bound produces actionable recovery, never silent truncation.
 | Flush | 128 events and frame budget | Transaction rollback exercised; sender also splits by bytes |
 | Pending calls | 32 per direction, ordinary RPC 5 s | Finite table; long actions return handles/progress |
 | Accepted tail | 256 events | HC03 reserves capacity before acceptance; an observer cannot retroactively reject append. Saturation freezes effects until flush/recovery |
-| Active journal segment | 64 MiB/session | Fixture store has a finite cap; production rotates/checkpoints without discarding history |
+| Journal storage partition | 64 MiB | SQLite rotates atomically under the same scoped journal ID and preserves old event references |
 | Sidecar tree | 16 processes | Real Windows Job Object limit and kill-on-close; lifecycle containment, not a security sandbox |
 | Startup/shutdown | 10 s / 2 s | Fresh-process observations: 366–697 ms startup, 17–26 ms shutdown; filesystem caches not cleared |
 
@@ -212,10 +347,10 @@ duplicates, epoch fencing, crash uncertainty, actual sidecar death and Windows
 ownership. No model, private migration or external message was used. Commands are
 in the [adapter readme](../../adapters/dsh/README.md).
 
-Coverage still targets generic lifecycle/config, sessions/inboxes, tools,
-prompts/models, state, IM, web slots, context, workflows/children and scheduling.
-Named plugins are acceptance samples, not an allowlist. TODO/title are additional
-corpus; HC07 must still pick two packages not used in earlier qualification.
+HC03 covers the declared lifecycle/config, session/inbox, tool, prompt, model,
+state and read APIs. The unchanged todo, title and persona packages exercise
+tool results, lifecycle events and scoped prompt composition. HC07 must still
+pick two packages unused in earlier qualification.
 
 Evidence preserves the batch order. HC01/HC02 are substantial lifecycle/package
 changes; HC03/HC07 carry the largest service-integration risk. HC04 is separable

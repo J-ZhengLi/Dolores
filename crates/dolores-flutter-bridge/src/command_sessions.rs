@@ -480,6 +480,8 @@ mod tests {
             session: task.clone(),
             revision: 0,
             policy: Default::default(),
+            installation: None,
+            dependencies: vec![],
         });
         let live = Live::new(commands, task, run, log, policy, owner);
         engine.command_sessions.register(live.clone());

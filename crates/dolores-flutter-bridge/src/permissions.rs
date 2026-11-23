@@ -12,9 +12,50 @@ pub(super) struct PermissionGuard {
     pub session: String,
     pub revision: u32,
     pub policy: PermissionPolicy,
+    pub installation: Option<(String, u32)>,
+    pub dependencies: Vec<(String, u32)>,
+}
+pub(super) fn check_dependencies(
+    store: &dyn SessionStore,
+    session: &str,
+    dependencies: &[(String, u32)],
+) -> Result<(), String> {
+    if dependencies.is_empty() {
+        return Ok(());
+    }
+    let workspace = store.workspace(session)?.root;
+    for (id, revision) in dependencies {
+        if !store.plugin_installation(id)?.is_some_and(|current| {
+            current.enabled
+                && current.revision == *revision
+                && current.active().is_some()
+                && (current.root == dolores_core::skill_packages::GLOBAL_ROOT
+                    || workspace.as_deref() == Some(current.root.as_str()))
+        }) {
+            return Err("A DSH dependency changed or was disabled. Restart services after reviewing the installed versions.".into());
+        }
+    }
+    Ok(())
 }
 impl PermissionGuard {
     pub fn recheck(&self) -> Result<(), String> {
+        check_dependencies(self.store.as_ref(), &self.session, &self.dependencies)?;
+        if let Some((id, revision)) = &self.installation {
+            let current = self.store.plugin_installation(id)?.ok_or(
+                "Plugin installation was removed. Pending operations were not dispatched.",
+            )?;
+            if !current.enabled
+                || current.revision != *revision
+                || current.active().is_none()
+                || (current.root != dolores_core::skill_packages::GLOBAL_ROOT
+                    && self.store.workspace(&self.session)?.root.as_deref()
+                        != Some(current.root.as_str()))
+            {
+                return Err(
+                    "Plugin installation changed. Pending operations were not dispatched.".into(),
+                );
+            }
+        }
         let record = self
             .store
             .scoped_settings(SettingsScope::Thread, &self.session)?;
@@ -91,6 +132,8 @@ mod tests {
             session: "a".into(),
             revision: 0,
             policy: Default::default(),
+            installation: None,
+            dependencies: vec![],
         };
         assert!(guard.recheck().is_ok());
         let record = store.scoped_settings(SettingsScope::Thread, "a").unwrap();

@@ -35,6 +35,17 @@ pub struct TaskInput {
     pub planning: crate::planning::PlanningState,
 }
 
+impl TaskInput {
+    pub fn is_plugin_steering(&self) -> bool {
+        self.origin.as_ref().is_some_and(|origin| {
+            matches!(
+                origin.source,
+                crate::conversation::SourceIdentity::Plugin { .. }
+            )
+        })
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub enum InputEdit {

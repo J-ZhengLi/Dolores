@@ -1,0 +1,104 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { Context } from '@deepseek-ai/cordis';
+import SessionStore from '@deepseek-ai/dsh-session';
+import SessionProjections from '@deepseek-ai/dsh-session-projection';
+import AgentRegistry from '@deepseek-ai/dsh-agent';
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
+import { LIMITS } from '../contracts.mjs';
+import { connect } from '../transport/peer.mjs';
+import { ipcStreams } from './ipc.mjs';
+import { mountService } from './bundles.mjs';
+import { bindEvents, installNativeFactory } from './agent.mjs';
+import { InstallationTools, installToolPipeline } from './tools.mjs';
+import { installNativeStorage } from './storage.mjs';
+import { installNativeLlm } from './llm.mjs';
+import { installSessionQuery } from './session-query.mjs';
+
+if (typeof process.send !== 'function' || !process.connected) {
+  throw new Error('Start the DSH runtime through its owned broker.');
+}
+
+const baseline = readFileSync(new URL('../baseline.json', import.meta.url));
+const manifest = JSON.parse(baseline.toString('utf8'));
+if (process.versions.node !== manifest.node.version) {
+  throw new Error('DSH runtime differs from the pinned Node version.');
+}
+const root = new Context();
+const { input, output } = ipcStreams(process);
+let bundles;
+
+class InstallationSessions extends SessionStore {
+  enter(session) {
+    bindEvents(this.ctx, session);
+    return super.enter(session);
+  }
+}
+
+class InstallationAgents extends AgentRegistry {
+  enter(agent, ...args) {
+    bindEvents(this.ctx, agent);
+    return super.enter(agent, ...args);
+  }
+}
+
+try {
+  await root.plugin(SessionStore);
+  await root.plugin(SessionProjections);
+  await root.plugin(AgentRegistry);
+  const connected = Promise.withResolvers();
+  const native = async (method, args, signal) => {
+    const peer = await connected.promise;
+    const response = await peer.call(method, args, { signal });
+    if (response?.ok !== true) throw new Error(response?.error ?? 'Native DSH agent request failed.');
+    return response.value;
+  };
+  const nativeAgent = (method, args, signal) => native('native.agent.' + method, args, signal);
+  bundles = mountService(root, manifest, async (ctx, authority) => {
+    await ctx.plugin(InstallationSessions);
+    await ctx.plugin(SessionProjections);
+    await ctx.plugin(InstallationAgents);
+    await ctx.plugin(SystemPrompt, { includeHarnessIdentity: false });
+    await ctx.plugin(InstallationTools);
+    if (authority) {
+      await installNativeStorage(ctx, authority, (args, signal) => native('native.storage.apply', args, signal));
+      await installNativeLlm(ctx, authority, (args, signal) => native('native.model.request', args, signal));
+      await installSessionQuery(ctx, authority, (args, signal) => native('native.session.read', args, signal));
+    }
+    return installNativeFactory(ctx, nativeAgent, await installToolPipeline(ctx));
+  });
+  const peer = await connect(input, output, {
+    hello: {
+      protocol: LIMITS.protocol, schema: LIMITS.schema,
+      hostVersion: process.versions.node,
+      baselineDigest: 'sha256:' + createHash('sha256').update(baseline).digest('hex'),
+      capabilities: ['host.describe', 'host.mount', 'host.unmount', 'host.prompt', 'host.tool'],
+      limits: {
+        frameBytes: LIMITS.frameBytes, eventBytes: LIMITS.eventBytes,
+        pendingRequests: LIMITS.pendingRequests,
+      },
+    },
+    handlers: new Map([
+      ['host.mount', bundles.mount],
+      ['host.unmount', bundles.unmount],
+      ['host.prompt', bundles.prompt],
+      ['host.tool', bundles.tool],
+      ['host.describe', () => ({
+        sessionStore: Boolean(root.sessions),
+        projections: Boolean(root.sessionProjections),
+        registry: Boolean(root.agents),
+        dshVersion: manifest.dshSource.version,
+        nodeVersion: process.versions.node,
+      })],
+    ]),
+  });
+  connected.resolve(peer);
+  await peer.closed;
+} finally {
+  try {
+    await root.fiber.dispose();
+  } finally {
+    bundles?.close();
+    if (process.connected) process.disconnect();
+  }
+}

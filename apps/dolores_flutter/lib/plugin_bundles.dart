@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:file_selector/file_selector.dart';
@@ -38,6 +39,7 @@ class _PluginBundlesState extends State<PluginBundles> {
   Map? catalog, selected, review, progress, updating;
   bool building = false, reviewingRecovery = false;
   int recoveryLimit = 12;
+  Timer? serviceRefresh;
   Map? get buildPlan => review?['buildPlan'] as Map?;
   bool get needsBuild => buildPlan != null && review?['built'] == null;
   List get plugins => catalog?['plugins'] as List? ?? [];
@@ -70,6 +72,7 @@ class _PluginBundlesState extends State<PluginBundles> {
 
   @override
   void dispose() {
+    serviceRefresh?.cancel();
     final pending = job;
     if (pending != null) {
       call('cancel', {'id': pending}).catchError((_) => null);
@@ -266,6 +269,72 @@ class _PluginBundlesState extends State<PluginBundles> {
     await load();
   }
 
+  Future<void> changeServices(bool start) async {
+    if (start) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Start plugin services in this chat?'),
+          content: const Text(
+            'The plugin can run code with your Windows account and submit messages to this chat.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Start services'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    await call(start ? 'startServices' : 'stopServices', {
+      'id': installation!['id'],
+      'revision': installation!['revision'],
+    });
+    await load();
+    serviceRefresh?.cancel();
+    if (start && mounted) {
+      final id = installation?['id'];
+      final rev = installation?['revision'];
+      final activeScope = scope;
+      bool refreshing = false;
+      bool current() =>
+          mounted &&
+          activeScope == scope &&
+          id == installation?['id'] &&
+          rev == installation?['revision'];
+      serviceRefresh = Timer.periodic(const Duration(seconds: 1), (
+        timer,
+      ) async {
+        final status = (selected?['services'] as Map?)?['state'];
+        if (!current() || (status != 'starting' && status != 'running')) {
+          timer.cancel();
+        } else if (!busy && !refreshing) {
+          refreshing = true;
+          try {
+            final remote = await call('serviceStatus', {
+              'id': id,
+              'revision': rev,
+            });
+            if (timer.isActive && current()) {
+              setState(() => selected = {...selected!, 'services': remote});
+            }
+          } catch (e) {
+            timer.cancel();
+            if (current()) setState(() => error = e.toString());
+          } finally {
+            refreshing = false;
+          }
+        }
+      });
+    }
+  }
+
   Future<void> mutate(
     String action, [
     Map<String, dynamic> extra = const {},
@@ -297,8 +366,10 @@ class _PluginBundlesState extends State<PluginBundles> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Remove this plugin?'),
-        content: const Text(
-          'Active runs and other installations keep their resources. Changed files are preserved.',
+        content: Text(
+          selected?['hasDshServices'] == true
+              ? 'Running plugin services will stop. Saved chat history stays available.'
+              : 'Active runs and other installations keep their resources. Changed files are preserved.',
         ),
         actions: [
           TextButton(
@@ -521,6 +592,11 @@ class _PluginBundlesState extends State<PluginBundles> {
   List<Widget> selectedBody() {
     final manifest = current!['snapshot']['manifest'] as Map;
     final disabled = installation!['disabledSkills'] as List? ?? [];
+    final services = selected!['services'] as Map?;
+    final runningServices = [
+      'starting',
+      'running',
+    ].contains(services?['state']);
     return [
       Text(
         installation!['namespace'] as String,
@@ -549,6 +625,13 @@ class _PluginBundlesState extends State<PluginBundles> {
               installation!['enabled'] == true ? 'Disable' : 'Enable',
             ),
           ),
+          if (selected!['hasDshServices'] == true && services != null)
+            OutlinedButton(
+              onPressed: busy || installation!['enabled'] != true
+                  ? null
+                  : () => act(() => changeServices(!runningServices)),
+              child: Text(runningServices ? 'Stop services' : 'Start services'),
+            ),
           TextButton(
             onPressed: busy
                 ? null
@@ -570,6 +653,8 @@ class _PluginBundlesState extends State<PluginBundles> {
           ),
         ],
       ),
+      if (services?['state'] == 'starting') const Text('Starting services…'),
+      if (services?['error'] case final String message) Text(message),
       const SizedBox(height: 12),
       details('Skills', [
         for (final skill in manifest['skills'] as List? ?? [])

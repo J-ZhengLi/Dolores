@@ -73,9 +73,11 @@ def collect(sdk, directory, bundle, target='windows-x64'):
     if target == 'windows-x64':
         runtime = portable.payload_files(bundle)
         runtime_hashes = {name: digest(path) for name, path in sorted(runtime.items())}
+        input_hashes = portable.audit_inputs(runtime)
     else:
         import installer
         runtime_hashes = installer.native_runtime(bundle)
+        input_hashes = {name: digest(ROOT/name) for name in INPUTS}
     components = []; parts = ['Dolores third-party notices\n\n'
         f'{target} Flutter/Rust desktop preview. Full upstream notice texts follow.\n'
         'The Rust normal/build dependency closure and Dart production closure are conservative: '
@@ -197,10 +199,34 @@ def collect(sdk, directory, bundle, target='windows-x64'):
     add('Dolores infinity artwork / Material Icons', 'frozen glyph all_inclusive_rounded', 'Artwork',
         'https://github.com/google/material-design-icons', 'CC-BY-4.0 / Apache-2.0; see attribution',
         [ROOT/'assets/LICENSE.material-icons'], ROOT/'assets')
+    if target == 'windows-x64':
+        def runtime_json(name):
+            return portable.read_json(runtime[name].open('rb'))
+
+        dsh = portable.dsh_inventory(runtime_hashes, runtime_json)
+        if dsh:
+            base = bundle / portable.dsh.RUNTIME_DIR
+            baseline = runtime_json(portable.DSH_PREFIX + 'baseline.json')
+            node = baseline['node']
+            add('Node.js', node['version'], 'DSH runtime', node['url'], node['license'],
+                [base / portable.dsh.NODE_NOTICE], base)
+            locked = runtime_json(portable.DSH_PREFIX + 'package-lock.json')['packages']
+            for package in dsh['packages']:
+                name = package['package']
+                entry = 'node_modules/' + name
+                metadata = runtime_json(portable.DSH_PREFIX + entry + '/package.json')
+                add(name, package['version'], 'DSH runtime', locked[entry]['resolved'],
+                    metadata.get('license') or 'See full upstream notice',
+                    [base / filename for filename in package['notices']], base)
+                components[-1]['integrity'] = package['integrity']
+            upstream = baseline['dshSource']
+            add('DSH inbox projection', upstream['commit'], 'DSH runtime',
+                upstream['repository'] + '/tree/' + upstream['commit'], 'MIT',
+                [base / 'runtime/vendor/LICENSE'], base)
     notices = '\n'.join(parts).encode('utf-8')
     if len(notices) > 64*1024*1024: raise ValueError('Notice collection exceeds 64 MiB.')
     inventory = {'format': 1, 'platform': target, 'scope': 'conservative production/build dependency closure',
-                 'components': components, 'inputs': {name: digest(ROOT/name) for name in INPUTS},
+                 'components': components, 'inputs': input_hashes,
                  'runtime': runtime_hashes,
                  'noticesSha256': hashlib.sha256(notices).hexdigest()}
     directory.mkdir(parents=True)

@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ADAPTER = ROOT / 'adapters/dsh'
 PACKAGES = [('@xmanrui/dsh-im', '5.7.0'), ('@changfenhuang/dsh-genui', '0.15.0'),
             ('ds-bot', '0.2.3'), ('@deepseek-ai/dsh-tool-todo', '0.2.2-alpha.2'),
-            ('@deepseek-ai/dsh-session-title', '0.2.2-alpha.2')]
+            ('@deepseek-ai/dsh-session-title', '0.2.2-alpha.2'),
+            ('@deepseek-ai/dsh-persona', '0.2.2-alpha.2')]
 
 
 def digest(path):

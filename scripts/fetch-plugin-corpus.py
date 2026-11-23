@@ -1,5 +1,6 @@
-"""Recreate the pinned public HC02 corpus; downloads only, never installs code."""
+"""Fetch pinned public plugin fixtures without installing or running them."""
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
@@ -57,12 +58,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', type=Path, required=True, help='Destination below ignored output/')
     parser.add_argument('--verify-only', action='store_true', help='Verify existing archives without network access')
+    parser.add_argument('--dsh-runtime-fixtures', action='store_true', help='Select the pinned standalone HC03 packages')
     args = parser.parse_args()
     directory = args.directory.resolve()
     if directory == ROOT / 'output' or not directory.is_relative_to(ROOT / 'output'):
         parser.error('Choose a directory strictly below output/.')
     directory.mkdir(parents=True, exist_ok=True)
-    packages = json.loads((ROOT / 'adapters/plugins/corpus.json').read_text(encoding='utf-8'))['packages']
+    if args.dsh_runtime_fixtures:
+        candidates = json.loads((ROOT / 'adapters/dsh/baseline.json').read_text(encoding='utf-8'))['pluginCandidates']
+        selected = {'@deepseek-ai/dsh-tool-todo', '@deepseek-ai/dsh-session-title',
+                    '@deepseek-ai/dsh-persona'}
+        packages = [
+            {'file': item['name'].split('/')[-1] + '.tgz', 'url': item['tarball'], 'integrity': item['integrity']}
+            for item in candidates if item['name'] in selected
+        ]
+        if len(packages) != len(selected):
+            raise ValueError('Missing pinned HC03 fixture metadata')
+    else:
+        packages = json.loads((ROOT / 'adapters/plugins/corpus.json').read_text(encoding='utf-8'))['packages']
     for package in packages:
         path = directory / package['file']
         if path.exists():
@@ -73,8 +86,14 @@ def main():
             raise FileNotFoundError(f'{path.name}: missing public fixture')
         else:
             content = fetch(package['url']) if 'url' in package else assemble_subtree(package)
-        if hashlib.sha256(content).hexdigest() != package['sha256']:
-            raise ValueError(f'{path.name}: SHA-256 mismatch; existing files preserved')
+        if 'integrity' in package:
+            actual = 'sha512-' + base64.b64encode(hashlib.sha512(content).digest()).decode('ascii')
+            expected = package['integrity']
+        else:
+            actual = hashlib.sha256(content).hexdigest()
+            expected = package['sha256']
+        if actual != expected:
+            raise ValueError(f'{path.name}: digest mismatch; existing files preserved')
         if not path.exists():
             with path.open('xb') as file:
                 file.write(content)

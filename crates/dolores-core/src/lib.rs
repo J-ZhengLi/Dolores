@@ -388,6 +388,7 @@ pub mod goal;
 pub mod history_search;
 pub mod planning;
 pub mod plugin_bundles;
+pub mod plugin_state;
 pub mod prompt_branches;
 pub mod review_findings;
 pub mod scheduling;
@@ -397,6 +398,9 @@ pub mod skill_packages;
 mod task_segment_tests;
 mod task_segments;
 pub trait SessionStore: Send + Sync {
+    fn plugin_installation(&self, _: &str) -> Result<Option<plugin_bundles::Installation>, String> {
+        Ok(None)
+    }
     fn plugin_installations(&self, _: &str) -> Result<Vec<plugin_bundles::Installation>, String> {
         Ok(vec![])
     }
@@ -465,6 +469,63 @@ pub trait SessionStore: Send + Sync {
     ) -> Result<Option<conversation::Receipt>, String> {
         Err("Conversation receipts are unavailable in this store.".into())
     }
+    fn recent_plugin_conversation_inputs(
+        &self,
+        _: &str,
+        _: u32,
+    ) -> Result<Vec<conversation::PluginHistoryTurn>, String> {
+        Err("Plugin conversation projections are unavailable in this store.".into())
+    }
+    fn flush_plugin_events(
+        &self,
+        _: &conversation::PluginJournal<'_>,
+        _: u32,
+        _: &[serde_json::Value],
+    ) -> Result<u32, String> {
+        Err("Plugin event storage is unavailable.".into())
+    }
+    fn plugin_state(
+        &self,
+        _: &plugin_state::Owner<'_>,
+        _: &plugin_state::Unit,
+        _: plugin_state::Operation,
+    ) -> Result<serde_json::Value, plugin_state::Error> {
+        Err(plugin_state::Error::new(
+            "unknown-state",
+            "Native plugin storage is unavailable.",
+        ))
+    }
+    fn read_plugin_events(
+        &self,
+        journal: &conversation::PluginJournal<'_>,
+        before: Option<&conversation::PluginEventRef>,
+        records_only: bool,
+    ) -> Result<conversation::PluginEventPage, String> {
+        self.read_plugin_journals(&journal.reader(), before, records_only)
+    }
+    fn read_plugin_journals(
+        &self,
+        _: &conversation::PluginScope<'_>,
+        _: Option<&conversation::PluginEventRef>,
+        _: bool,
+    ) -> Result<conversation::PluginEventPage, String> {
+        Err("Plugin event storage is unavailable.".into())
+    }
+    fn read_plugin_inbox(
+        &self,
+        _: &conversation::PluginJournal<'_>,
+    ) -> Result<conversation::PluginInbox, String> {
+        Err("Pending plugin inputs are unavailable in this store.".into())
+    }
+    fn check_plugin_event(
+        &self,
+        _: &conversation::PluginJournal<'_>,
+        _: u32,
+        _: &str,
+        _: &str,
+    ) -> Result<(), String> {
+        Err("Plugin event storage is unavailable.".into())
+    }
     fn begin_conversation_run(
         &self,
         _: &RunSnapshot,
@@ -477,6 +538,15 @@ pub trait SessionStore: Send + Sync {
     }
     fn check_conversation(&self, _: &conversation::Lease) -> Result<(), String> {
         Err("Conversation ownership checks are unavailable in this store.".into())
+    }
+    fn queue_plugin_steering(
+        &self,
+        _: &conversation::Lease,
+        _: &str,
+        _: &str,
+        _: &conversation::PluginEventRef,
+    ) -> Result<harness_task::TaskInput, String> {
+        Err("Plugin steering is unavailable in this store.".into())
     }
     fn stop_conversation(&self, _: &str, _: u64) -> Result<(), String> {
         Ok(())

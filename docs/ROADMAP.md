@@ -9,8 +9,9 @@ user guide/architecture, not in repeated delivery summaries here.
 The [harness compatibility plan](plans/harness-compatibility/README.md) is in
 implementation. [HC00](plans/harness-compatibility/hc00.md) feasibility probes and
 [HC01](plans/harness-compatibility/hc01.md) native lifecycle integration pass their
-declared gates. [HC02](plans/harness-compatibility/hc02.md) plugin bundles pass their
-Windows and fixture matrix. [HC03](plans/harness-compatibility/hc03.md) is next.
+declared gates. [HC02](plans/harness-compatibility/hc02.md) plugin bundles and
+[HC03](plans/harness-compatibility/hc03.md) DSH services pass their declared Windows
+and fixture gates. [HC04](plans/harness-compatibility/hc04.md) is next.
 The [target contracts](design/harness-compatibility.md)
 preserve Dolores's conversation, memory and companionship ownership while aiming
 for reusable Codex/DSH plugin APIs and history migration.

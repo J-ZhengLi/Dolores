@@ -3,11 +3,14 @@ use conversation_ports::{Client, Request};
 use dolores_core::{conversation::*, AgentMessage, AgentTurn, Message, PluginDescriptor, ToolSpec};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-struct Fixture {
-    calls: AtomicUsize,
-    waiting: AtomicBool,
-    contexts: Mutex<Vec<Vec<AgentMessage>>>,
-    tool: Mutex<Option<dolores_core::ToolCall>>,
+pub(super) struct Fixture {
+    pub(super) calls: AtomicUsize,
+    pub(super) waiting: AtomicBool,
+    pub(super) contexts: Mutex<Vec<Vec<AgentMessage>>>,
+    pub(super) specs: Mutex<Vec<Vec<ToolSpec>>>,
+    pub(super) tool: Mutex<Option<dolores_core::ToolCall>>,
+    pub(super) settings: Mutex<RequestSettings>,
+    pub(super) usage: Mutex<Option<dolores_core::TokenUsage>>,
 }
 impl Default for Fixture {
     fn default() -> Self {
@@ -15,14 +18,17 @@ impl Default for Fixture {
             calls: AtomicUsize::new(0),
             waiting: AtomicBool::new(false),
             contexts: Mutex::new(vec![]),
+            specs: Mutex::new(vec![]),
             tool: Mutex::new(None),
+            settings: Mutex::new(RequestSettings::default()),
+            usage: Mutex::new(None),
         }
     }
 }
 #[async_trait::async_trait]
 impl ModelProvider for Fixture {
     fn request_settings(&self) -> Option<RequestSettings> {
-        Some(RequestSettings::default())
+        Some(*self.settings.lock().unwrap())
     }
     fn descriptor(&self) -> PluginDescriptor {
         PluginDescriptor {
@@ -46,14 +52,24 @@ impl ModelProvider for Fixture {
             .await
             .map_err(|_| "closed".into())
     }
+    async fn stream_with_usage(
+        &self,
+        messages: Vec<Message>,
+        sender: mpsc::Sender<String>,
+        cancel: CancellationToken,
+    ) -> Result<Option<dolores_core::TokenUsage>, String> {
+        self.stream(messages, sender, cancel).await?;
+        Ok(self.usage.lock().unwrap().clone())
+    }
     async fn tool_turn(
         &self,
         messages: &[AgentMessage],
-        _: &[ToolSpec],
+        specs: &[ToolSpec],
         cancel: CancellationToken,
     ) -> Result<AgentTurn, String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.contexts.lock().unwrap().push(messages.to_vec());
+        self.specs.lock().unwrap().push(specs.to_vec());
         while self.waiting.load(Ordering::SeqCst) {
             tokio::select! {_ = cancel.cancelled()=>return Err(stopped()),_=tokio::time::sleep(std::time::Duration::from_millis(2))=>{}}
         }
@@ -66,7 +82,7 @@ impl ModelProvider for Fixture {
     }
 }
 
-fn fixture() -> (Engine, Arc<SqliteStore>, Arc<Fixture>, tempfile::TempDir) {
+pub(super) fn fixture() -> (Engine, Arc<SqliteStore>, Arc<Fixture>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(SqliteStore::open(&dir.path().join("fixture.db")).unwrap());
     let mut engine = Engine::new(
