@@ -24,7 +24,10 @@ fn policy(conn: &rusqlite::Connection) -> Result<AutomaticMemoryPolicy, String> 
     Ok(p)
 }
 
-fn scope(conn: &rusqlite::Connection, session: &str) -> Result<String, String> {
+pub(super) fn scope(
+    conn: &rusqlite::Connection,
+    session: &str,
+) -> Result<(String, Option<u32>), String> {
     let exists: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1)",
@@ -35,6 +38,9 @@ fn scope(conn: &rusqlite::Connection, session: &str) -> Result<String, String> {
     if !exists {
         return Err("Conversation no longer exists.".into());
     }
+    if let Some((key, revision)) = super::channel::memory_space(conn, session)? {
+        return Ok((key, Some(revision)));
+    }
     let root: Option<String> = conn
         .query_row(
             "SELECT root FROM session_workspaces WHERE session_id=?1",
@@ -44,7 +50,7 @@ fn scope(conn: &rusqlite::Connection, session: &str) -> Result<String, String> {
         .optional()
         .map_err(storage_error)?
         .flatten();
-    Ok(scope_key(root.as_deref())?.into())
+    Ok((scope_key(root.as_deref())?.into(), None))
 }
 fn source_matches(
     conn: &rusqlite::Connection,
@@ -65,11 +71,14 @@ fn forgotten(
 fn preferences(conn: &rusqlite::Connection, root: &str) -> Result<Vec<MemoryPreference>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT data FROM memory_preferences WHERE root='' OR root=?1 ORDER BY id LIMIT 281",
+            "SELECT data FROM memory_preferences WHERE root=?1 OR (?2 AND root='') ORDER BY id LIMIT 281",
         )
         .map_err(storage_error)?;
     let mut values = stmt
-        .query_map([root], |r| r.get::<_, String>(0))
+        .query_map(
+            params![root, !super::channel::is_isolated_memory(root)],
+            |r| r.get::<_, String>(0),
+        )
         .map_err(storage_error)?
         .map(|r| decode(r.map_err(storage_error)?))
         .collect::<Result<Vec<_>, _>>()?;
@@ -130,10 +139,12 @@ impl SqliteStore {
     ) -> Result<bool, String> {
         let mut conn = self.lock()?;
         let tx = conn.transaction().map_err(storage_error)?;
-        let root = scope(&tx, session)?;
+        let (root, binding_revision) = scope(&tx, session)?;
         let p = policy(&tx)?;
         if !p.enabled
             || p.revision != revision
+            || super::channel::context_after(&tx, session)?
+                .is_some_and(|cutoff| source.message_id <= cutoff)
             || !source_matches(&tx, session, source)?
             || forgotten(&tx, &root, session, source.message_id)?
         {
@@ -172,6 +183,11 @@ impl SqliteStore {
             usage: None,
         };
         tx.execute("INSERT INTO automatic_memory_attempts(session_id,message_id,data) VALUES(?1,?2,?3) ON CONFLICT(session_id) DO UPDATE SET message_id=excluded.message_id,data=excluded.data",params![session,source.message_id,serde_json::to_string(&report).map_err(storage_error)?]).map_err(storage_error)?;
+        if let Some(binding_revision) = binding_revision {
+            tx.execute("INSERT INTO channel_memory_claims VALUES(?1,?2,?3,?4) ON CONFLICT(session) DO UPDATE
+                        SET message=excluded.message,memory_key=excluded.memory_key,binding_revision=excluded.binding_revision",
+                params![session,source.message_id,root,binding_revision]).map_err(storage_error)?;
+        }
         tx.commit().map_err(storage_error)?;
         Ok(true)
     }
@@ -182,7 +198,7 @@ impl SqliteStore {
     ) -> Result<AutomaticMemoryAttempt, String> {
         let mut conn = self.lock()?;
         let tx = conn.transaction().map_err(storage_error)?;
-        let root = scope(&tx, &update.session)?;
+        let (root, binding_revision) = scope(&tx, &update.session)?;
         let pending: Option<String> = tx
             .query_row(
                 "SELECT data FROM automatic_memory_attempts WHERE session_id=?1 AND message_id=?2",
@@ -198,11 +214,28 @@ impl SqliteStore {
             return Err("Automatic memory attempt already finished.".into());
         }
         let p = policy(&tx)?;
+        let same_scope = if let Some(binding_revision) = binding_revision {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM channel_memory_claims WHERE session=?1 AND message=?2
+                          AND memory_key=?3 AND binding_revision=?4)",
+                params![
+                    update.session,
+                    update.source.message_id,
+                    root,
+                    binding_revision
+                ],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(storage_error)?
+        } else {
+            true
+        };
         let mut current = preferences(&tx, &root)?;
         let mut expected = update.existing.clone();
         expected.sort_by(|a, b| a.id.cmp(&b.id));
         let fresh = p.enabled
             && p.revision == update.policy_revision
+            && same_scope
             && source_matches(&tx, &update.session, &update.source)?
             && !forgotten(&tx, &root, &update.session, update.source.message_id)?
             && current == expected;

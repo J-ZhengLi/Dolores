@@ -108,8 +108,10 @@ impl Engine {
                     .into(),
             );
         }
-        // HC01 qualifies only the verified profile owner's direct text channel.
-        // Group and other-principal isolation must pass HC05 before activation.
+        if self.store.owns_channel_binding(&binding)? {
+            return Ok(binding);
+        }
+        // Retain HC01's profile-owned synthetic channel for its fixture path.
         if binding.audience != Audience::Private
             || binding.principal != "local-profile"
             || binding.memory_scope.kind != MemoryKind::Private

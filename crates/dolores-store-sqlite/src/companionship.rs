@@ -48,6 +48,82 @@ pub(super) fn forget_source(c: &Connection, root: &str, id: &str) -> Result<(), 
     }
     Ok(())
 }
+pub(super) fn source_current(tx: &Connection, p: &CompanionCandidate) -> Result<bool, String> {
+    let Some(source) = &p.source else {
+        return Ok(true);
+    };
+    let mut valid = true;
+    let enabled: Option<String> = tx
+        .query_row(
+            "SELECT data FROM automatic_memory_policy WHERE id=1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(storage_error)?;
+    valid &= enabled
+        .and_then(|d| serde_json::from_str::<dolores_core::AutomaticMemoryPolicy>(&d).ok())
+        .is_some_and(|p| p.enabled);
+    let data: Option<String> = tx
+        .query_row(
+            "SELECT data FROM memory_preferences WHERE root=?1 AND id=?2",
+            params![source.root.as_deref().unwrap_or(""), source.memory],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(storage_error)?;
+    valid &= data.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok())
+        == serde_json::from_str::<serde_json::Value>(&source.signature).ok();
+    let text:Option<String>=tx.query_row("SELECT m.content FROM messages m WHERE m.session_id=?1 AND m.id=?2 AND m.role='user' AND EXISTS(SELECT 1 FROM messages a WHERE a.session_id=m.session_id AND a.id=m.id+1 AND a.role='assistant')",params![source.session,source.message_id],|r|r.get(0)).optional().map_err(storage_error)?;
+    valid &= text.is_some_and(|t| !source.quote.is_empty() && t.contains(&source.quote));
+    if let Some(channel) = &p.channel {
+        let Some(target) = &channel.target else {
+            return Ok(false);
+        };
+        let scope = super::channel::memory_space(tx, &source.session)?
+            .map(|(key, _)| key)
+            .unwrap_or_default();
+        valid &= source.session == target.session && source.root.as_deref().unwrap_or("") == scope;
+    } else {
+        let root: Option<Option<String>> = tx
+            .query_row(
+                "SELECT root FROM session_workspaces WHERE session_id=?1",
+                [&source.session],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        valid &= root.flatten() == p.workspace.root
+            && (source.root.is_none() || source.root == p.workspace.root);
+    }
+    if source.kind == "openWork" {
+        let latest: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(id),0) FROM messages WHERE session_id=?1 AND role='user'",
+                [&source.session],
+                |r| r.get(0),
+            )
+            .map_err(storage_error)?;
+        valid &= latest == source.message_id;
+    }
+    Ok(valid)
+}
+
+pub(super) fn delivery_current(
+    tx: &Connection,
+    p: &CompanionCandidate,
+    now: i64,
+) -> Result<bool, String> {
+    let state = read(tx)?;
+    Ok(state.policy.enabled
+        && state.policy.revision == p.policy_revision
+        && now >= p.created
+        && now < p.expires
+        && state.policy.local(now)?.1
+        && state.snooze_until <= now
+        && super::channel::companion_route_current(tx, p.channel.as_ref())?
+        && source_current(tx, p)?)
+}
 impl SqliteStore {
     pub(super) fn companion_recover(&self) -> Result<(), String> {
         let mut c = self.lock()?;
@@ -90,45 +166,8 @@ impl SqliteStore {
             && s.unread().is_none()
             && present
             && !busy;
-        if let Some(source) = &p.source {
-            let enabled: Option<String> = tx
-                .query_row(
-                    "SELECT data FROM automatic_memory_policy WHERE id=1",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(storage_error)?;
-            valid &= enabled
-                .and_then(|d| serde_json::from_str::<dolores_core::AutomaticMemoryPolicy>(&d).ok())
-                .is_some_and(|p| p.enabled);
-            let data: Option<String> = tx
-                .query_row(
-                    "SELECT data FROM memory_preferences WHERE root=?1 AND id=?2",
-                    params![source.root.as_deref().unwrap_or(""), source.memory],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(storage_error)?;
-            valid &= data.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok())
-                == serde_json::from_str::<serde_json::Value>(&source.signature).ok();
-            let text:Option<String>=tx.query_row("SELECT m.content FROM messages m WHERE m.session_id=?1 AND m.id=?2 AND m.role='user' AND EXISTS(SELECT 1 FROM messages a WHERE a.session_id=m.session_id AND a.id=m.id+1 AND a.role='assistant')",params![source.session,source.message_id],|r|r.get(0)).optional().map_err(storage_error)?;
-            valid &= text.is_some_and(|t| !source.quote.is_empty() && t.contains(&source.quote));
-            let root: Option<Option<String>> = tx
-                .query_row(
-                    "SELECT root FROM session_workspaces WHERE session_id=?1",
-                    [&source.session],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(storage_error)?;
-            valid &= root.flatten() == p.workspace.root
-                && (source.root.is_none() || source.root == p.workspace.root);
-            if source.kind == "openWork" {
-                let latest:i64=tx.query_row("SELECT COALESCE(MAX(id),0) FROM messages WHERE session_id=?1 AND role='user'",[&source.session],|r|r.get(0)).map_err(storage_error)?;
-                valid &= latest == source.message_id;
-            }
-        }
+        valid &= super::channel::companion_route_current(&tx, p.channel.as_ref())?
+            && source_current(&tx, &p)?;
         let body = body.filter(|b| !b.is_empty() && b.len() <= 2048);
         let session = if let Some(body) = body.filter(|_| valid) {
             let session = format!("companion-{id}");
@@ -149,6 +188,7 @@ impl SqliteStore {
             .map_err(storage_error)?;
             tx.execute("INSERT INTO messages(session_id,role,content) VALUES(?1,'user','A note from Dolores'),(?1,'assistant',?2)",params![session,body]).map_err(storage_error)?;
             let last = tx.last_insert_rowid();
+            super::channel::save_companion_intent(&tx, &p, &session, last, body)?;
             tx.execute(
                 "INSERT INTO message_timestamps(message_id,saved_at) VALUES(?1,?3),(?2,?3)",
                 params![last - 1, last, crate::now()],
@@ -236,6 +276,9 @@ impl SqliteStore {
         let mut c = self.lock()?;
         let tx = c.transaction().map_err(storage_error)?;
         let mut state = read(&tx)?;
+        if !super::channel::companion_route_current(&tx, candidate.channel.as_ref())? {
+            return Ok(None);
+        }
         let old = state.clone();
         let claimed = state.reserve(now, present, busy, jitter, candidate.clone())?;
         if old != state {
@@ -272,6 +315,7 @@ mod tests {
             body: String::new(),
             citation: None,
             source: None,
+            channel: None,
         };
         s.claim_companion(now, true, false, 0, c).unwrap().unwrap()
     }

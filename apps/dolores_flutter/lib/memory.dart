@@ -57,6 +57,7 @@ class _MemoryInspectorState extends State<MemoryInspector> {
   bool form = false,
       enabled = true,
       folderAvailable = false,
+      channelIsolated = false,
       busy = false,
       loaded = false;
   String scope = 'all';
@@ -122,6 +123,7 @@ class _MemoryInspectorState extends State<MemoryInspector> {
           .map((v) => (v as Map).cast<String, dynamic>())
           .toList();
       folderAvailable = result['folderAvailable'] == true;
+      channelIsolated = result['channelIsolated'] == true;
       automaticPolicy = (result['automaticPolicy'] as Map?)
           ?.cast<String, dynamic>();
       automaticAttempt = (result['automaticAttempt'] as Map?)
@@ -565,14 +567,19 @@ class _MemoryInspectorState extends State<MemoryInspector> {
                         initialValue: scope,
                         decoration: const InputDecoration(),
                         items: [
-                          const DropdownMenuItem(
-                            value: 'all',
-                            child: Text('All chats'),
-                          ),
-                          if (folderAvailable)
+                          if (!channelIsolated)
                             const DropdownMenuItem(
+                              value: 'all',
+                              child: Text('All chats'),
+                            ),
+                          if (folderAvailable)
+                            DropdownMenuItem(
                               value: 'folder',
-                              child: Text('This working folder'),
+                              child: Text(
+                                channelIsolated
+                                    ? 'This channel conversation'
+                                    : 'This working folder',
+                              ),
                             ),
                         ],
                         onChanged: busy || editing != null
@@ -749,7 +756,7 @@ class _MemoryInspectorState extends State<MemoryInspector> {
                                 ),
                               ),
                               Text(
-                                '${item['scope'] == 'folder' ? 'This working folder' : 'All chats'} · ${item['enabled'] == true ? 'Enabled' : 'Disabled'} · ${item['source'] == 'automatic'
+                                '${item['scope'] == 'folder' ? (channelIsolated ? 'This channel conversation' : 'This working folder') : 'All chats'} · ${item['enabled'] == true ? 'Enabled' : 'Disabled'} · ${item['source'] == 'automatic'
                                     ? 'Learned automatically'
                                     : item['origin'] is Map
                                     ? 'From a reviewed chat'

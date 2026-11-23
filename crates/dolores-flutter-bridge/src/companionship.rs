@@ -57,6 +57,7 @@ fn candidate(
     session: Option<&str>,
     state: &CompanionState,
     now: i64,
+    channel: Option<dolores_core::channel::CompanionRoute>,
 ) -> Result<CompanionCandidate, String> {
     let mut c = CompanionCandidate {
         id: uuid::Uuid::new_v4().to_string(),
@@ -68,6 +69,7 @@ fn candidate(
         body: String::new(),
         citation: None,
         source: None,
+        channel,
     };
     let rotation = state.last_attempt.unwrap_or(0).unsigned_abs() as usize % 4;
     if rotation == 1 {
@@ -77,13 +79,15 @@ fn candidate(
     } else if rotation >= 2 && store.automatic_memory_policy()?.enabled {
         if let Some(session) = session {
             c.workspace = store.workspace(session)?;
-            for p in store.memory_preferences(c.workspace.root.as_deref())? {
+            let target = c.channel.as_ref().and_then(|route| route.target.as_ref());
+            for p in store.session_memory_preferences(Some(session))? {
                 let Some(origin) = p.origin.as_ref() else {
                     continue;
                 };
                 let open = p.title.to_lowercase().starts_with("open work:");
                 if !p.enabled
                     || (rotation == 3) != open
+                    || target.is_some_and(|target| target.session != origin.session)
                     || store.workspace(&origin.session)?.root != c.workspace.root
                 {
                     continue;
@@ -109,7 +113,9 @@ fn candidate(
                 c.body = format!("You once noted: “{}”", origin.quote);
                 c.source = Some(CompanionSource {
                     root: if p.scope == dolores_core::MemoryScope::Folder {
-                        c.workspace.root.clone()
+                        target
+                            .map(|target| format!("@channel:{}", target.binding))
+                            .or_else(|| c.workspace.root.clone())
                     } else {
                         None
                     },
@@ -228,7 +234,37 @@ impl Engine {
         session: Option<&str>,
         ui_busy: bool,
     ) -> Result<Value, String> {
-        let is_present = present();
+        if self.store.channel_companion_route()?.target.is_some() {
+            return self.companion_view();
+        }
+        self.companion_tick_for(session, ui_busy, None)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn companion_tick_channel(
+        &self,
+        route: dolores_core::channel::CompanionRoute,
+        lifetime: CancellationToken,
+    ) -> Result<(), String> {
+        let session = route
+            .target
+            .as_ref()
+            .ok_or("Select a channel destination first.")?
+            .session
+            .clone();
+        self.companion_tick_for(Some(&session), false, Some((route, lifetime)))
+            .map(|_| ())
+    }
+
+    fn companion_tick_for(
+        &self,
+        session: Option<&str>,
+        ui_busy: bool,
+        channel: Option<(dolores_core::channel::CompanionRoute, CancellationToken)>,
+    ) -> Result<Value, String> {
+        let is_present = channel
+            .as_ref()
+            .map_or_else(present, |(_, owner)| !owner.is_cancelled());
         let busy = ui_busy
             || self
                 .active
@@ -239,7 +275,13 @@ impl Engine {
         if !s.policy.enabled || !is_present || busy {
             return self.companion_view();
         }
-        let c = candidate(self.store.as_ref(), session, &s, now())?;
+        let c = candidate(
+            self.store.as_ref(),
+            session,
+            &s,
+            now(),
+            channel.as_ref().map(|(route, _)| route.clone()),
+        )?;
         let Some(c) = self.store.claim_companion(
             c.created,
             is_present,
@@ -273,7 +315,9 @@ impl Engine {
                 return self.companion_view();
             }
         };
-        let cancel = CancellationToken::new();
+        let cancel = channel
+            .as_ref()
+            .map_or_else(CancellationToken::new, |(_, owner)| owner.child_token());
         *self
             .companion
             .cancel
@@ -315,7 +359,7 @@ impl Engine {
                     note,
                     usage,
                     now(),
-                    present() && !cancel.is_cancelled(),
+                    (channel.is_some() || present()) && !cancel.is_cancelled(),
                     active.is_some() || active.closed(),
                 );
             }
@@ -528,7 +572,7 @@ mod tests {
             .unwrap();
         let mut cases = vec![];
         for kind in ["chat", "memory"] {
-            let mut c = candidate(store.as_ref(), None, &Default::default(), now()).unwrap();
+            let mut c = candidate(store.as_ref(), None, &Default::default(), now(), None).unwrap();
             c.kind = kind.into();
             if kind == "memory" {
                 c.body = "You once noted: “Our public demo project is named Cedar.”".into();
@@ -558,7 +602,7 @@ mod tests {
             assert!(invitation(bad).is_err());
         }
         let store = SqliteStore::open(std::path::Path::new(":memory:")).unwrap();
-        let c = candidate(&store, None, &Default::default(), now()).unwrap();
+        let c = candidate(&store, None, &Default::default(), now(), None).unwrap();
         assert_eq!(prompt(&c).len(), 2);
         assert!(c.source.is_none());
     }

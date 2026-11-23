@@ -8,7 +8,10 @@ use crate::{
     plugin_bundles::{cache::Cache, host::Request},
     Command, Engine,
 };
-use dolores_core::SkillScope;
+use dolores_core::{
+    channel::{Account, DeliveryOutcome, PendingInput},
+    SkillScope,
+};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -48,6 +51,12 @@ pub(super) struct Registry {
 enum Work {
     Start(Box<StartMount>),
     Stop(Vec<String>),
+    ChannelTarget {
+        installation: String,
+        revision: u32,
+        target: Value,
+        done: tokio::sync::oneshot::Sender<Result<Value, String>>,
+    },
 }
 
 struct StartMount {
@@ -57,6 +66,7 @@ struct StartMount {
     dependency_revisions: Vec<(String, u32)>,
     cancel: CancellationToken,
     state: watch::Sender<State>,
+    channel: Option<(Account, std::path::PathBuf)>,
 }
 
 struct RunningMount<'a> {
@@ -64,6 +74,9 @@ struct RunningMount<'a> {
     revision: u32,
     cancel: CancellationToken,
     state: watch::Sender<State>,
+    channel: Option<crate::channel::Connector<'a>>,
+    channel_runs: Vec<PendingInput>,
+    companion_checked: Option<std::time::Instant>,
 }
 
 impl Registry {
@@ -123,8 +136,49 @@ impl Host {
 }
 
 impl Engine {
+    pub(super) fn register_channel_target(
+        &self,
+        account: &Account,
+        id: &str,
+        principal: &str,
+    ) -> Result<Value, String> {
+        let (finished, result) = tokio::sync::oneshot::channel();
+        {
+            let hosts = self
+                .dsh_hosts
+                .lock()
+                .map_err(|_| "DSH runtime state unavailable.")?;
+            let host = hosts
+                .mounts
+                .get(&account.installation)
+                .filter(|host| {
+                    !host.cancel.is_cancelled()
+                        && host.identity.revision == account.installation_revision
+                        && matches!(*host.state.borrow(), State::Running)
+                })
+                .ok_or("Start the verified channel listener before choosing this destination.")?;
+            hosts
+                .workers
+                .get(&host.session)
+                .ok_or("Channel listener is unavailable.")?
+                .try_send(Work::ChannelTarget {
+                    installation: account.installation.clone(),
+                    revision: account.installation_revision,
+                    target: json!({"id":id,"openId":principal}),
+                    done: finished,
+                })
+                .map_err(|_| "Channel listener is busy. Refresh and retry.")?;
+        }
+        self.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(12), result)
+                .await
+                .map_err(|_| "Channel listener did not confirm the destination.")?
+                .map_err(|_| "Channel listener closed before confirming the destination.")?
+        })
+    }
     pub(super) fn call_with_dsh(self: &Arc<Self>, command: Command) -> Result<Value, String> {
         match command {
+            Command::ChannelSettings { request } => self.channel_settings(request),
             Command::PluginBundles {
                 session,
                 scope,
@@ -249,6 +303,25 @@ impl Engine {
         let workspace = self.store.workspace(session)?.root;
         let mut plan =
             MountPlan::prepare(&Cache::open(&self.plugin_profile()?)?, &plugin, &digest)?;
+        let channel = self
+            .store
+            .channel_accounts()?
+            .into_iter()
+            .find(|account| account.installation == id)
+            .map(|account| {
+                if !account.enabled {
+                    return Err("Enable the channel connector before starting its listener.".into());
+                }
+                if account.installation_revision != revision {
+                    return Err(
+                        "Review the connector before using the changed plugin installation.".into(),
+                    );
+                }
+                let home = crate::channel::profile_path(self, &account)?;
+                crate::channel::validate_profile(&home, &account)?;
+                Ok::<_, String>((account, home))
+            })
+            .transpose()?;
         let mut hosts = self
             .dsh_hosts
             .lock()
@@ -346,6 +419,7 @@ impl Engine {
                 dependency_revisions,
                 cancel: cancel.clone(),
                 state,
+                channel,
             })))
             .map_err(|_| "The DSH worker is unavailable. Retry Start services.")?;
         hosts.mounts.insert(
@@ -387,6 +461,7 @@ fn bundled_launch(directory: Option<&Path>) -> Result<Launch, String> {
             "native.storage.apply".into(),
             "native.model.request".into(),
             "native.session.read".into(),
+            "native.channel".into(),
         ],
         required: vec![
             "host.mount".into(),
@@ -402,7 +477,26 @@ fn dispatch(active: &BTreeMap<String, RunningMount<'_>>, request: Callback) {
         .values()
         .find(|mount| mount.port.owns_callback(&request.payload))
     {
-        mount.port.answer(request);
+        if request.method.starts_with("native.channel.") {
+            let result = mount
+                .port
+                .current()
+                .and_then(|_| {
+                    mount
+                        .channel
+                        .as_ref()
+                        .ok_or_else(|| "This mount has no channel connector.".to_owned())
+                })
+                .and_then(|channel| {
+                    channel.service(&request.method, &request.payload, &request.cancel)
+                });
+            request.respond(Ok(match result {
+                Ok(value) => json!({"ok":true,"value":value}),
+                Err(error) => json!({"ok":false,"error":error}),
+            }));
+        } else {
+            mount.port.answer(request);
+        }
     } else {
         request.respond(Ok(
             json!({"ok":false,"error":"The native owner did not grant this DSH callback."}),
@@ -418,7 +512,9 @@ async fn exchange(
     timeout: Duration,
 ) -> Result<Value, String> {
     let client = sidecar.client();
-    let request = client.call(method, payload, CancellationToken::new());
+    let cancel = payload["installation"].as_str().and_then(|id| active.get(id))
+        .filter(|_| method != "host.unmount").map_or_else(CancellationToken::new, |mount| mount.cancel.child_token());
+    let request = client.call_with_deadline(method, payload, cancel.clone(), timeout);
     tokio::pin!(request);
     let limit = tokio::time::sleep(timeout);
     tokio::pin!(limit);
@@ -426,12 +522,96 @@ async fn exchange(
         tokio::select! {
             biased;
             result = &mut request => return result,
+            _ = cancel.cancelled() => return Err("DSH mount operation was stopped.".into()),
             _ = &mut limit => return Err("The DSH worker did not confirm the mount change in time.".into()),
             callback = sidecar.next_request() => match callback {
                 Some(callback) => dispatch(active, callback),
                 None => return Err("The DSH worker disconnected during a mount change.".into()),
             },
         }
+    }
+}
+
+async fn pump_channels(sidecar: &mut Sidecar, mounts: &mut BTreeMap<String, RunningMount<'_>>) {
+    let mut sending = None;
+    let mut initiative = None;
+    for (installation, mount) in mounts.iter_mut() {
+        let Some(channel) = &mount.channel else {
+            continue;
+        };
+        if mount.cancel.is_cancelled() || mount.port.current().is_err() {
+            for input in mount.channel_runs.drain(..) {
+                channel.stop(&input);
+            }
+            continue;
+        }
+        mount.channel_runs.retain(|input| {
+            let Ok(result) = channel.poll(input) else {
+                return false;
+            };
+            result["events"]
+                .as_array()
+                .is_some_and(|events| !events.iter().any(|event| event["type"] == "done"))
+        });
+        if mount.channel_runs.len() < 6 {
+            if let Ok(Some(input)) = channel.next_input() {
+                if channel.start(&input).is_ok() {
+                    mount.channel_runs.push(input);
+                }
+            }
+        }
+        if sending.is_none() {
+            if let Ok(Some(attempt)) = channel.claim_delivery() {
+                sending = Some((installation.clone(), mount.revision, attempt));
+            }
+        }
+        if initiative.is_none()
+            && mount
+                .companion_checked
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(60))
+        {
+            mount.companion_checked = Some(std::time::Instant::now());
+            if let Ok(Some(route)) = channel.due_companion() {
+                initiative = Some((installation.clone(), mount.revision, route));
+            }
+        }
+    }
+    if let Some((installation, revision, route)) = initiative {
+        let status = exchange(
+            sidecar,
+            mounts,
+            "host.channel.status",
+            json!({"installation":installation,"revision":revision}),
+            Duration::from_secs(6),
+        )
+        .await;
+        if status.is_ok_and(|status| status["available"] == true) {
+            if let Some(channel) = mounts[&installation].channel.as_ref() {
+                let _ = channel.companion_tick(route);
+            }
+        }
+    }
+    let Some((installation, revision, attempt)) = sending else {
+        return;
+    };
+    let mut delivery = serde_json::to_value(&attempt.intent.destination).unwrap_or(Value::Null);
+    delivery["text"] = json!(attempt.intent.text);
+    let outcome = exchange(
+        sidecar,
+        mounts,
+        "host.channel.deliver",
+        json!({"installation":installation,"revision":revision,"delivery":delivery,
+               "attempt":{"id":attempt.intent.id,"sequence":attempt.sequence}}),
+        Duration::from_secs(6),
+    )
+    .await
+    .ok()
+    .and_then(|reply| serde_json::from_value::<DeliveryOutcome>(reply).ok())
+    .unwrap_or_else(|| DeliveryOutcome::Uncertain {
+        reason: "connector-result-unknown".into(),
+    });
+    if let Some(channel) = mounts[&installation].channel.as_ref() {
+        let _ = channel.settle_delivery(&attempt, &outcome);
     }
 }
 
@@ -461,6 +641,8 @@ async fn supervise(
     };
     let mut active = BTreeMap::new();
     let mut finished = Vec::<(watch::Sender<State>, Result<(), String>)>::new();
+    let mut channel_tick = tokio::time::interval(Duration::from_millis(250));
+    channel_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let result: Result<(), String> = 'worker: loop {
         // The final receipt is sent after the job tree has closed. Intermediate
         // mount receipts leave unrelated installations on the same worker live.
@@ -484,6 +666,10 @@ async fn supervise(
                 dispatch(&active, request);
                 continue;
             }
+            _ = channel_tick.tick(), if active.values().any(|mount: &RunningMount<'_>| mount.channel.is_some()) => {
+                pump_channels(&mut sidecar, &mut active).await;
+                continue;
+            }
         };
         match work {
             Work::Start(start) => {
@@ -494,6 +680,7 @@ async fn supervise(
                     dependency_revisions,
                     cancel,
                     state,
+                    channel,
                 } = *start;
                 if cancel.is_cancelled() {
                     finished.push((state, Ok(())));
@@ -526,6 +713,13 @@ async fn supervise(
                     }
                 };
                 payload["authority"] = port.mount_authority();
+                let timeout = if channel.is_some() { Duration::from_secs(40) } else { Duration::from_secs(5) };
+                if let Some((account, home)) = &channel {
+                    payload["channel"] = json!({"account":account,"home":home});
+                }
+                let channel = channel.map(|(account, _)| {
+                    crate::channel::Connector::new(engine, account, cancel.clone())
+                });
                 active.insert(
                     id.clone(),
                     RunningMount {
@@ -533,6 +727,9 @@ async fn supervise(
                         revision,
                         cancel,
                         state,
+                        channel,
+                        channel_runs: vec![],
+                        companion_checked: None,
                     },
                 );
                 match exchange(
@@ -540,7 +737,7 @@ async fn supervise(
                     &active,
                     "host.mount",
                     payload,
-                    Duration::from_secs(5),
+                    timeout,
                 )
                 .await
                 {
@@ -562,6 +759,11 @@ async fn supervise(
                     let Some(mount) = active.get(&installation) else {
                         continue;
                     };
+                    if let Some(channel) = mount.channel.as_ref() {
+                        for input in &mount.channel_runs {
+                            channel.stop(input);
+                        }
+                    }
                     let payload = json!({"installation":installation,"revision":mount.revision});
                     match exchange(
                         &mut sidecar,
@@ -588,11 +790,41 @@ async fn supervise(
                     }
                 }
             }
+            Work::ChannelTarget {
+                installation,
+                revision,
+                target,
+                done,
+            } => {
+                let running = active.get(&installation).is_some_and(|mount| {
+                    mount.channel.is_some()
+                        && mount.revision == revision
+                        && mount.port.current().is_ok()
+                });
+                let result = if running {
+                    exchange(
+                        &mut sidecar,
+                        &active,
+                        "host.channel.target",
+                        json!({"installation":installation,"revision":revision,"target":target}),
+                        Duration::from_secs(6),
+                    )
+                    .await
+                } else {
+                    Err("The channel listener no longer owns this account.".into())
+                };
+                let _ = done.send(result);
+            }
         }
     };
     receiver.close();
     for mount in active.values() {
         mount.cancel.cancel();
+        if let Some(channel) = mount.channel.as_ref() {
+            for input in &mount.channel_runs {
+                channel.stop(input);
+            }
+        }
     }
     let cleanup = sidecar.shutdown().await.and_then(|exit| {
         if exit.cleanup_complete {

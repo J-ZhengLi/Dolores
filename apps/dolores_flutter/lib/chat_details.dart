@@ -1,6 +1,8 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 
 import 'changes.dart';
+import 'channel_conversation.dart';
 import 'chat.dart';
 import 'inspector.dart';
 import 'run_history.dart';
@@ -244,6 +246,7 @@ class ContextHome extends StatefulWidget {
 class _ContextHomeState extends State<ContextHome> {
   Map<String, dynamic>? report;
   Future<dynamic>? importedSource;
+  Future<dynamic>? channelConversation;
   bool pending = false;
   String? error;
   @override
@@ -254,6 +257,13 @@ class _ContextHomeState extends State<ContextHome> {
         'command': 'historyImport',
         'request': {'action': 'branchInfo', 'session': widget.chat.session},
       });
+    }
+    if (defaultTargetPlatform == TargetPlatform.windows &&
+        widget.chat.session != null) {
+      channelConversation = channelConversationView(
+        widget.chat.bridge,
+        widget.chat.session!,
+      );
     }
     widget.chat.addListener(activeChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -397,6 +407,25 @@ class _ContextHomeState extends State<ContextHome> {
                               child: const Text('Close'),
                             ),
                           ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              if (channelConversation != null)
+                FutureBuilder<dynamic>(
+                  future: channelConversation,
+                  builder: (context, snapshot) {
+                    if (snapshot.data is! Map) return const SizedBox.shrink();
+                    return TextButton.icon(
+                      icon: const Icon(Icons.chat_bubble_outline, size: 17),
+                      label: const Text('Channel activity'),
+                      onPressed: () => showDialog<void>(
+                        context: context,
+                        builder: (context) => ChannelConversation(
+                          bridge: widget.chat.bridge,
+                          session: widget.chat.session!,
+                          initial: snapshot.data as Map,
                         ),
                       ),
                     );

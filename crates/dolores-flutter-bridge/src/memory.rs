@@ -84,8 +84,7 @@ pub(super) fn recall_image(
     let Some(report) = report else {
         return Ok(vec![]);
     };
-    let root = store.workspace(session)?.root;
-    let records = store.memory_preferences(root.as_deref())?;
+    let records = store.session_memory_preferences(Some(session))?;
     let Some(memory) = report.used.iter().find_map(|used| {
         records
             .iter()
@@ -154,11 +153,7 @@ pub(super) fn preferences_for_session(
     if !store.automatic_memory_policy()?.enabled {
         return Ok(Vec::new());
     }
-    let root = session
-        .map(|id| store.workspace(id))
-        .transpose()?
-        .and_then(|w| w.root);
-    store.memory_preferences(root.as_deref())
+    store.session_memory_preferences(session)
 }
 impl Engine {
     pub(super) fn memory_evidence(
@@ -167,13 +162,9 @@ impl Engine {
         id: &str,
         revision: u32,
     ) -> Result<Value, String> {
-        let root = session
-            .map(|s| self.store.workspace(s))
-            .transpose()?
-            .and_then(|w| w.root);
         let memory = self
             .store
-            .memory_preferences(root.as_deref())?
+            .session_memory_preferences(session)?
             .into_iter()
             .find(|p| p.id == id && p.revision == revision)
             .ok_or(
@@ -224,7 +215,11 @@ impl Engine {
             .map(|id| self.store.workspace(id))
             .transpose()?
             .and_then(|w| w.root);
-        let preferences = self.store.memory_preferences(root.as_deref())?;
+        let preferences = self.store.session_memory_preferences(session)?;
+        let isolated = session
+            .map(|id| self.store.channel_memory_isolated(id))
+            .transpose()?
+            .unwrap_or(false);
         let mut items = Vec::new();
         for preference in preferences {
             let mut item = json!(preference);
@@ -253,7 +248,7 @@ impl Engine {
             items.push(item);
         }
         Ok(
-            json!({"items":items,"folderAvailable":root.is_some(),"automaticPolicy":self.store.automatic_memory_policy()?,"automaticAttempt":session.map(|s|self.store.automatic_memory_attempt(s)).transpose()?.flatten()}),
+            json!({"items":items,"folderAvailable":root.is_some() || isolated,"channelIsolated":isolated,"automaticPolicy":self.store.automatic_memory_policy()?,"automaticAttempt":session.map(|s|self.store.automatic_memory_attempt(s)).transpose()?.flatten()}),
         )
     }
     pub(super) fn save_memory(
@@ -274,7 +269,6 @@ impl Engine {
                 "Memory preference identity is invalid. Refresh Memory and review it again.".into(),
             );
         }
-        let root = self.memory_root(session, scope)?;
         let draft = MemoryDraft {
             id: id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             revision,
@@ -283,6 +277,12 @@ impl Engine {
             enabled,
             origin: None,
         };
+        if let Some(channel) = self.channel_memory_scope(session, scope)? {
+            return Ok(json!(self
+                .store
+                .save_channel_memory(channel, &draft, None)?));
+        }
+        let root = self.memory_root(session, scope)?;
         Ok(json!(self
             .store
             .save_memory_preference(root.as_deref(), &draft)?))
@@ -295,10 +295,29 @@ impl Engine {
         revision: u32,
     ) -> Result<Value, String> {
         self.memory_maintenance.stop(false);
+        if let Some(channel) = self.channel_memory_scope(session, scope)? {
+            self.store.delete_channel_memory(channel, id, revision)?;
+            return Ok(Value::Null);
+        }
         let root = self.memory_root(session, scope)?;
         self.store
             .delete_memory_preference(root.as_deref(), id, revision)?;
         Ok(Value::Null)
+    }
+    pub(super) fn channel_memory_scope<'a>(
+        &self,
+        session: Option<&'a str>,
+        scope: MemoryScope,
+    ) -> Result<Option<&'a str>, String> {
+        if let Some(session) = session {
+            if self.store.channel_memory_isolated(session)? {
+                if scope != MemoryScope::Folder {
+                    return Err("This memory belongs to the channel conversation scope.".into());
+                }
+                return Ok(Some(session));
+            }
+        }
+        Ok(None)
     }
 }
 

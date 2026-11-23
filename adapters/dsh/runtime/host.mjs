@@ -14,6 +14,8 @@ import { InstallationTools, installToolPipeline } from './tools.mjs';
 import { installNativeStorage } from './storage.mjs';
 import { installNativeLlm } from './llm.mjs';
 import { installSessionQuery } from './session-query.mjs';
+import { channelServices } from './channel-services.mjs';
+import { openTextChannel } from './text-channel.mjs';
 
 if (typeof process.send !== 'function' || !process.connected) {
   throw new Error('Start the DSH runtime through its owned broker.');
@@ -54,7 +56,8 @@ try {
     return response.value;
   };
   const nativeAgent = (method, args, signal) => native('native.agent.' + method, args, signal);
-  bundles = mountService(root, manifest, async (ctx, authority) => {
+  const channels = new WeakMap();
+  bundles = mountService(root, manifest, async (ctx, authority, channel) => {
     await ctx.plugin(InstallationSessions);
     await ctx.plugin(SessionProjections);
     await ctx.plugin(InstallationAgents);
@@ -65,14 +68,47 @@ try {
       await installNativeLlm(ctx, authority, (args, signal) => native('native.model.request', args, signal));
       await installSessionQuery(ctx, authority, (args, signal) => native('native.session.read', args, signal));
     }
-    return installNativeFactory(ctx, nativeAgent, await installToolPipeline(ctx));
+    const services = await installNativeFactory(ctx, nativeAgent, await installToolPipeline(ctx));
+    if (channel) {
+      const lifetime = new AbortController();
+      ctx.effect(() => () => lifetime.abort());
+      const call = (method, args, signal) => native('native.channel.' + method, {
+        ...authority, account: channel.account.id, revision: channel.account.revision, ...args,
+      }, signal);
+      const provided = channelServices(call, lifetime.signal);
+      await ctx.plugin(scope => {
+        for (const [name, service] of Object.entries(provided)) scope.provide(name, service);
+      });
+      channels.set(services, { call, lifetime });
+    }
+    return services;
+  }, async (ctx, services, plan, signal) => {
+    if (!plan.channel) return;
+    const { call, lifetime } = channels.get(services);
+    const channel = await openTextChannel(ctx.get('dshIm'), plan.channel.account,
+      (event, inputSignal) => call('accept', { event }, inputSignal),
+      AbortSignal.any([signal, lifetime.signal]));
+    ctx.effect(() => channel.close);
+    services.deliver = async ({ delivery, attempt }, requestSignal) => {
+      let current;
+      try {
+        current = await call('canSend', attempt, requestSignal);
+      } catch {
+        return { state: 'deferred', reason: 'channel-unavailable' };
+      }
+      return current === true ? channel.deliver(delivery, requestSignal)
+        : { state: 'cancelled', reason: 'source-changed' };
+    };
+    services.channelStatus = async () => ({ available: await channel.available() });
+    services.channelTarget = args => channel.registerTarget(args.target);
   });
   const peer = await connect(input, output, {
     hello: {
       protocol: LIMITS.protocol, schema: LIMITS.schema,
       hostVersion: process.versions.node,
       baselineDigest: 'sha256:' + createHash('sha256').update(baseline).digest('hex'),
-      capabilities: ['host.describe', 'host.mount', 'host.unmount', 'host.prompt', 'host.tool'],
+      capabilities: ['host.describe', 'host.mount', 'host.unmount', 'host.prompt', 'host.tool',
+        'host.channel.deliver', 'host.channel.status', 'host.channel.target'],
       limits: {
         frameBytes: LIMITS.frameBytes, eventBytes: LIMITS.eventBytes,
         pendingRequests: LIMITS.pendingRequests,
@@ -83,6 +119,9 @@ try {
       ['host.unmount', bundles.unmount],
       ['host.prompt', bundles.prompt],
       ['host.tool', bundles.tool],
+      ['host.channel.deliver', bundles.deliver],
+      ['host.channel.status', bundles.channelStatus],
+      ['host.channel.target', bundles.channelTarget],
       ['host.describe', () => ({
         sessionStore: Boolean(root.sessions),
         projections: Boolean(root.sessionProjections),

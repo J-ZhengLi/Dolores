@@ -213,6 +213,7 @@ pub(super) fn claim(
         ],
     )
     .map_err(storage_error)?;
+    super::channel::pin_schedule_route(&tx, &occurrence)?;
     if !manual {
         task.next_due = task.rule.next_after(now.max(due))?;
     }

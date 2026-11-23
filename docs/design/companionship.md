@@ -79,3 +79,17 @@ delivery without changing Home. A bounded configured weaker-model case verifies
 actual generation separately from the clock fixtures. Technical correctness and
 the user's subjective welcome/annoyance are separate acceptance results; no
 Meta Muse parity is claimed. Closed-UI scheduling belongs to milestone 24.
+
+## Private channel delivery
+
+Choose one verified private Feishu/Lark destination from **Channel activity**.
+The existing Companionship switch, model, frequency, named-zone hours and
+snooze apply to that destination. The listener checks that the reviewed bot is
+available before generating. Desktop check-ins still use native foreground
+presence when the desktop is the selected destination.
+
+The native store saves the note and checked-send intent in one transaction.
+It rechecks the destination revision, allowed hours, snooze, expiry and current
+source before the transport starts. Channel memory topics come from the selected
+chat's current scope and source. Pending check-ins expire at restart. A send
+interrupted after dispatch remains uncertain and available for review.

@@ -21,6 +21,7 @@ ENTRYPOINTS = (
     'runtime/broker.mjs', 'runtime/host.mjs', 'runtime/ipc.mjs', 'runtime/bundles.mjs',
     'runtime/agent.mjs', 'runtime/tools.mjs', 'runtime/storage.mjs', 'runtime/llm.mjs',
     'runtime/authority.mjs', 'runtime/session-query.mjs',
+    'runtime/channel-services.mjs', 'runtime/text-channel.mjs',
     'runtime/vendor/inbox.mjs', 'runtime/vendor/LICENSE',
 )
 

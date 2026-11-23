@@ -36,6 +36,7 @@ mod mods;
 pub use mods::*;
 mod task_budget;
 pub use task_budget::*;
+pub mod channel;
 pub mod conversation;
 pub mod harness_task;
 mod shared_budget;
@@ -1420,6 +1421,123 @@ pub trait SessionStore: Send + Sync {
     }
     fn memory_preferences(&self, _: Option<&str>) -> Result<Vec<MemoryPreference>, String> {
         Ok(vec![])
+    }
+    fn session_memory_preferences(
+        &self,
+        session: Option<&str>,
+    ) -> Result<Vec<MemoryPreference>, String> {
+        let root = session
+            .map(|id| self.workspace(id))
+            .transpose()?
+            .and_then(|workspace| workspace.root);
+        self.memory_preferences(root.as_deref())
+    }
+    fn owns_channel_binding(&self, _: &conversation::ChannelBinding) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn channel_memory_isolated(&self, _: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn save_channel_memory(
+        &self,
+        _: &str,
+        _: &MemoryDraft,
+        _: Option<&[MemoryMessage]>,
+    ) -> Result<MemoryPreference, String> {
+        Err("This store cannot edit channel memory.".into())
+    }
+    fn delete_channel_memory(&self, _: &str, _: &str, _: u32) -> Result<(), String> {
+        Err("This store cannot delete channel memory.".into())
+    }
+    fn is_channel_session(&self, _: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn channel_session_details(&self, _: &str) -> Result<Option<serde_json::Value>, String> {
+        Ok(None)
+    }
+    fn channel_companion_route(&self) -> Result<channel::CompanionRoute, String> {
+        Ok(channel::CompanionRoute::default())
+    }
+    fn set_channel_companion_route(
+        &self,
+        _: Option<channel::DeliveryTarget>,
+        _: u32,
+    ) -> Result<channel::CompanionRoute, String> {
+        Err("This store cannot select a channel companion destination.".into())
+    }
+    fn private_channel_destinations(&self) -> Result<Vec<conversation::ChannelBinding>, String> {
+        Ok(vec![])
+    }
+    fn scheduled_channel_route(&self, _: &str) -> Result<channel::ScheduleRoute, String> {
+        Ok(channel::ScheduleRoute::default())
+    }
+    fn save_scheduled_channel_route(
+        &self,
+        _: &str,
+        _: u32,
+        _: u32,
+        _: Option<channel::DeliveryTarget>,
+    ) -> Result<channel::ScheduleRoute, String> {
+        Err("This store cannot select a scheduled channel destination.".into())
+    }
+    fn channel_accounts(&self) -> Result<Vec<channel::Account>, String> {
+        Ok(vec![])
+    }
+    fn save_channel_account(&self, _: &channel::Account, _: Option<u32>) -> Result<(), String> {
+        Err("This store cannot manage channel accounts.".into())
+    }
+    fn clear_channel_memory_links(&self, _: &str, _: u32) -> Result<(), String> {
+        Err("This store cannot unlink channel memory.".into())
+    }
+    fn accept_channel_input(
+        &self,
+        _: &str,
+        _: u32,
+        _: serde_json::Value,
+    ) -> Result<channel::AcceptedInput, String> {
+        Err("This store cannot accept channel events.".into())
+    }
+    fn accept_channel_stop(
+        &self,
+        _: &str,
+        _: u32,
+        _: serde_json::Value,
+        _: &str,
+    ) -> Result<Option<channel::PendingInput>, String> {
+        Err("This store cannot accept channel Stop requests.".into())
+    }
+    fn pending_channel_inputs(
+        &self,
+        _: &str,
+        _: u32,
+    ) -> Result<Vec<channel::PendingInput>, String> {
+        Err("This store cannot dispatch channel events.".into())
+    }
+    fn claim_channel_delivery(
+        &self,
+        _: &str,
+        _: u32,
+        _: i64,
+    ) -> Result<Option<channel::Attempt>, String> {
+        Err("This store cannot claim channel deliveries.".into())
+    }
+    fn channel_delivery_current(
+        &self,
+        _: &str,
+        _: u32,
+        _: &str,
+        _: u32,
+        _: i64,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn settle_channel_delivery(
+        &self,
+        _: &channel::Attempt,
+        _: &channel::DeliveryOutcome,
+        _: i64,
+    ) -> Result<bool, String> {
+        Err("This store cannot settle channel deliveries.".into())
     }
     fn save_memory_preference(
         &self,

@@ -39,7 +39,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const SCHEMA_VERSION: i64 = 61;
+pub const SCHEMA_VERSION: i64 = 62;
 pub struct SqliteStore {
     connection: Mutex<Connection>,
 }
@@ -48,6 +48,7 @@ mod attachments;
 mod attention;
 #[cfg(test)]
 mod attention_tests;
+mod channel;
 mod companionship;
 mod conversation;
 #[cfg(test)]
@@ -357,6 +358,9 @@ impl SqliteStore {
         }
         if version < 61 {
             history_import::migrate(&connection)?;
+        }
+        if version < 62 {
+            channel::migrate(&connection)?;
         }
         Ok(Self {
             connection: Mutex::new(connection),
@@ -1627,6 +1631,132 @@ impl SessionStore for SqliteStore {
     ) -> Result<Vec<dolores_core::MemoryPreference>, String> {
         self.read_memory(root)
     }
+    fn session_memory_preferences(
+        &self,
+        session: Option<&str>,
+    ) -> Result<Vec<dolores_core::MemoryPreference>, String> {
+        self.read_session_memory(session)
+    }
+    fn owns_channel_binding(
+        &self,
+        binding: &dolores_core::conversation::ChannelBinding,
+    ) -> Result<bool, String> {
+        self.has_current_channel_route(binding)
+    }
+    fn channel_memory_isolated(&self, session: &str) -> Result<bool, String> {
+        Ok(channel::memory_space(&*self.lock()?, session)?
+            .is_some_and(|(key, _)| channel::is_isolated_memory(&key)))
+    }
+    fn save_channel_memory(
+        &self,
+        session: &str,
+        draft: &dolores_core::MemoryDraft,
+        sources: Option<&[dolores_core::MemoryMessage]>,
+    ) -> Result<dolores_core::MemoryPreference, String> {
+        self.write_memory_with_sources(None, Some(session), draft, sources)
+    }
+    fn delete_channel_memory(&self, session: &str, id: &str, revision: u32) -> Result<(), String> {
+        self.remove_memory_in_scope(None, Some(session), id, revision)
+    }
+    fn is_channel_session(&self, session: &str) -> Result<bool, String> {
+        Ok(channel::memory_space(&*self.lock()?, session)?.is_some())
+    }
+    fn channel_session_details(&self, session: &str) -> Result<Option<serde_json::Value>, String> {
+        self.read_channel_session_details(session)
+    }
+    fn channel_companion_route(&self) -> Result<dolores_core::channel::CompanionRoute, String> {
+        self.read_channel_companion_route()
+    }
+    fn set_channel_companion_route(
+        &self,
+        target: Option<dolores_core::channel::DeliveryTarget>,
+        revision: u32,
+    ) -> Result<dolores_core::channel::CompanionRoute, String> {
+        self.save_channel_companion_route(target, revision)
+    }
+    fn private_channel_destinations(
+        &self,
+    ) -> Result<Vec<dolores_core::conversation::ChannelBinding>, String> {
+        self.read_private_channel_destinations()
+    }
+    fn scheduled_channel_route(
+        &self,
+        task: &str,
+    ) -> Result<dolores_core::channel::ScheduleRoute, String> {
+        self.read_schedule_channel_route(task)
+    }
+    fn save_scheduled_channel_route(
+        &self,
+        task: &str,
+        task_revision: u32,
+        revision: u32,
+        target: Option<dolores_core::channel::DeliveryTarget>,
+    ) -> Result<dolores_core::channel::ScheduleRoute, String> {
+        self.set_schedule_channel_route(task, task_revision, revision, target)
+    }
+    fn channel_accounts(&self) -> Result<Vec<dolores_core::channel::Account>, String> {
+        SqliteStore::channel_accounts(self)
+    }
+    fn save_channel_account(
+        &self,
+        account: &dolores_core::channel::Account,
+        expected: Option<u32>,
+    ) -> Result<(), String> {
+        SqliteStore::save_channel_account(self, account, expected)
+    }
+    fn clear_channel_memory_links(&self, account: &str, revision: u32) -> Result<(), String> {
+        self.unlink_channel_memory(account, revision)
+    }
+    fn accept_channel_input(
+        &self,
+        account: &str,
+        revision: u32,
+        event: serde_json::Value,
+    ) -> Result<dolores_core::channel::AcceptedInput, String> {
+        SqliteStore::accept_channel_input(self, account, revision, event)
+    }
+    fn accept_channel_stop(
+        &self,
+        account: &str,
+        revision: u32,
+        event: serde_json::Value,
+        run: &str,
+    ) -> Result<Option<dolores_core::channel::PendingInput>, String> {
+        self.save_channel_stop(account, revision, event, run)
+    }
+    fn pending_channel_inputs(
+        &self,
+        account: &str,
+        revision: u32,
+    ) -> Result<Vec<dolores_core::channel::PendingInput>, String> {
+        SqliteStore::pending_channel_inputs(self, account, revision)
+    }
+    fn claim_channel_delivery(
+        &self,
+        account: &str,
+        revision: u32,
+        after: i64,
+    ) -> Result<Option<dolores_core::channel::Attempt>, String> {
+        SqliteStore::claim_channel_delivery(self, account, revision, after)
+    }
+    fn channel_delivery_current(
+        &self,
+        account: &str,
+        revision: u32,
+        id: &str,
+        sequence: u32,
+        at: i64,
+    ) -> Result<bool, String> {
+        self.check_channel_delivery(account, revision, id, sequence, at)
+    }
+    fn settle_channel_delivery(
+        &self,
+        attempt: &dolores_core::channel::Attempt,
+        outcome: &dolores_core::channel::DeliveryOutcome,
+        at: i64,
+    ) -> Result<bool, String> {
+        SqliteStore::settle_channel_delivery(self, attempt, outcome, at)
+    }
     fn save_memory_preference(
         &self,
         root: Option<&str>,
@@ -2091,7 +2221,12 @@ impl SqliteStore {
         transaction.execute("INSERT INTO messages(session_id,role,content) VALUES(?1,'user',?2),(?1,'assistant',?3)", params![id,user,assistant]).map_err(storage_error)?;
         let assistant_id = transaction.last_insert_rowid();
         if let Some(receipt) = completion {
-            conversation::complete(&transaction, receipt, assistant_id)?;
+            conversation::complete(
+                &transaction,
+                receipt,
+                assistant_id,
+                metadata.is_none_or(|item| item.paused.is_none()),
+            )?;
         }
         if consume_draft {
             attachments::commit_draft(&transaction, id, assistant_id - 1)?;

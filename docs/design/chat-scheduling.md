@@ -86,6 +86,14 @@ At retention limits, completed deleted task metadata can age out while result
 conversations remain. An active occurrence always keeps a slot in the 50-record
 history and cannot be pruned to admit another task or overlapping run.
 
+A task can independently select a reviewed private Feishu/Lark destination.
+An occurrence pins the selection at claim. The native store saves a final text
+result and checked-send intent together. It rechecks the destination, source
+task, enabled connector and Companionship allowed hours at dispatch. An
+unsent result stays in its native result chat. Pending channel announcements
+expire after two minutes or on restart. Established scheduling admission and
+effect approvals also apply when a channel destination is selected.
+
 ## Frozen qualification corpus
 
 1. Weekdays at 21:00 in Asia/Shanghai using an enabled daily-report skill;

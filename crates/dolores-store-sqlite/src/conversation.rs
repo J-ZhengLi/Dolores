@@ -95,7 +95,7 @@ fn receipt_by_run(connection: &Connection, run: &str) -> Result<Option<Receipt>,
         .transpose()
 }
 
-fn binding(connection: &Connection, id: &str) -> Result<Option<ChannelBinding>, String> {
+pub(super) fn binding(connection: &Connection, id: &str) -> Result<Option<ChannelBinding>, String> {
     let data: Option<String> = connection
         .query_row("SELECT data FROM channel_bindings WHERE id=?1", [id], |r| {
             r.get(0)
@@ -119,7 +119,7 @@ pub(super) fn validate_origin(
     {
         return Err("Queued channel input belongs to a disabled or changed binding. Inspect and cancel it in Dolores.".into());
     }
-    Ok(())
+    super::channel::check_source(connection, &origin.binding, &origin.message)
 }
 
 fn input_id(binding: &str, message: &str) -> String {
@@ -200,6 +200,7 @@ fn authority(connection: &Connection, lease: &Lease) -> Result<(), String> {
                     .into(),
             );
         }
+        super::channel::check_source(connection, id, remote_message)?;
     }
     if let SourceIdentity::Plugin {
         installation,
@@ -384,11 +385,69 @@ pub(crate) fn complete(
     tx: &Transaction<'_>,
     mut receipt: Receipt,
     message: i64,
+    final_reply: bool,
 ) -> Result<(), String> {
     receipt.state = InputState::Completed;
     receipt.reply_message = Some(message);
+    if final_reply {
+        super::channel::save_reply_intent(tx, &receipt.lease, message)?;
+        super::channel::save_schedule_intent(tx, &receipt.lease, message)?;
+    }
     settle_steering(tx, &receipt.lease)?;
     write(tx, &receipt)
+}
+
+pub(super) fn queue_channel_in_transaction(
+    tx: &Transaction<'_>,
+    binding: &ChannelBinding,
+    message: &str,
+    text: &str,
+) -> Result<dolores_core::harness_task::TaskInput, String> {
+    let digest = format!("sha256:{:x}", Sha256::digest(text.as_bytes()));
+    if let Some(input) = channel_input(tx, binding, message)? {
+        if input
+            .origin
+            .as_ref()
+            .is_none_or(|origin| origin.digest != digest)
+        {
+            return Err(
+                "This message identity already has different input. Read the original receipt."
+                    .into(),
+            );
+        }
+        return Ok(input);
+    }
+    if read(tx, &format!("im:{}", binding.id), message)?.is_some() {
+        return Err(
+            "This message already owns a run. Read its receipt instead of queuing it again.".into(),
+        );
+    }
+    let id = input_id(&binding.id, message);
+    let state = crate::task_inputs::edit_in_transaction(
+        tx,
+        &binding.session,
+        &dolores_core::harness_task::InputEdit::Enqueue {
+            id: id.clone(),
+            text: text.into(),
+            mode: dolores_core::harness_task::InputMode::Queue,
+        },
+        false,
+    )?;
+    let mut input = state
+        .entries
+        .into_iter()
+        .find(|input| input.id == id)
+        .ok_or("Queued channel input unavailable.")?;
+    input.origin = Some(dolores_core::conversation::InputOrigin {
+        binding: binding.id.clone(),
+        revision: binding.revision,
+        message: message.into(),
+        source: binding.source(message.into()),
+        digest,
+        plugin_event: None,
+    });
+    crate::task_inputs::save(tx, &binding.session, &input)?;
+    Ok(input)
 }
 
 impl SqliteStore {
@@ -500,51 +559,7 @@ impl SqliteStore {
         let tx = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(storage_error)?;
-        let digest = format!("sha256:{:x}", Sha256::digest(text.as_bytes()));
-        if let Some(input) = channel_input(&tx, binding, message)? {
-            if input
-                .origin
-                .as_ref()
-                .is_none_or(|origin| origin.digest != digest)
-            {
-                return Err(
-                    "This message identity already has different input. Read the original receipt."
-                        .into(),
-                );
-            }
-            return Ok(input);
-        }
-        if read(&tx, &format!("im:{}", binding.id), message)?.is_some() {
-            return Err(
-                "This message already owns a run. Read its receipt instead of queuing it again."
-                    .into(),
-            );
-        }
-        let id = input_id(&binding.id, message);
-        let state = crate::task_inputs::edit_in_transaction(
-            &tx,
-            &binding.session,
-            &dolores_core::harness_task::InputEdit::Enqueue {
-                id: id.clone(),
-                text: text.into(),
-                mode: dolores_core::harness_task::InputMode::Queue,
-            },
-            false,
-        )?;
-        let mut input = state
-            .entries
-            .into_iter()
-            .find(|input| input.id == id)
-            .ok_or("Queued channel input unavailable.")?;
-        input.origin = Some(dolores_core::conversation::InputOrigin {
-            binding: binding.id.clone(),
-            revision: binding.revision,
-            message: message.into(),
-            source: binding.source(message.into()),
-            digest,
-            plugin_event: None,
-        });
-        crate::task_inputs::save(&tx, &binding.session, &input)?;
+        let input = queue_channel_in_transaction(&tx, binding, message, text)?;
         tx.commit().map_err(storage_error)?;
         Ok(input)
     }
@@ -587,6 +602,7 @@ impl SqliteStore {
                 write(&tx, &receipt)?;
             }
         }
+        super::channel::recover_deliveries(&tx)?;
         tx.commit().map_err(storage_error)?;
         Ok(epoch)
     }
@@ -619,6 +635,10 @@ impl SqliteStore {
         if let Some(old) = old {
             // Revocation settles durable status even though the former execution
             // no longer has authority to finish its own receipt.
+            super::channel::revoke_binding(&tx, &old.id, old.revision)?;
+            if old.memory_scope != value.memory_scope || old.enabled != value.enabled {
+                super::channel::reset_context(&tx, &old.id)?;
+            }
             let records = tx
                 .prepare("SELECT data FROM conversation_inputs WHERE source_key=?1")
                 .map_err(storage_error)?

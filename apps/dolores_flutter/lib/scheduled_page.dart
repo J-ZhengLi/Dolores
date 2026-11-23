@@ -1,6 +1,8 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 
 import 'chat.dart';
+import 'channel_schedule.dart';
 import 'scheduled_host.dart';
 import 'tool_activity.dart';
 import 'theme.dart';
@@ -215,6 +217,14 @@ class ScheduledPage extends StatelessWidget {
               tooltip: 'Task actions',
               enabled: !host.pending,
               onSelected: (action) async {
+                if (action == 'delivery') {
+                  await showDialog<void>(
+                    context: context,
+                    builder: (context) =>
+                        ChannelSchedule(bridge: host.bridge, task: task),
+                  );
+                  return;
+                }
                 if (action == 'delete') {
                   final confirm = await showDialog<bool>(
                     context: context,
@@ -259,6 +269,11 @@ class ScheduledPage extends StatelessWidget {
                   enabled: active != null,
                   child: const Text('Stop current run'),
                 ),
+                if (defaultTargetPlatform == TargetPlatform.windows)
+                  const PopupMenuItem(
+                    value: 'delivery',
+                    child: Text('Result delivery'),
+                  ),
                 const PopupMenuDivider(),
                 const PopupMenuItem(
                   value: 'delete',

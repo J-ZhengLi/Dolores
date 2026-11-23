@@ -199,12 +199,18 @@ impl SqliteStore {
     ) -> Result<dolores_core::SummaryHistory, String> {
         let mut conn = self.lock()?;
         let tx = conn.transaction().map_err(storage_error)?;
-        let summary = read(&tx, session)?;
-        let through = summary.as_ref().map_or(0, |s| s.provenance.covered_through);
+        let channel_cutoff = super::channel::context_after(&tx, session)?;
+        let summary = if channel_cutoff.is_none() {
+            read(&tx, session)?
+        } else {
+            None
+        };
+        let through = channel_cutoff
+            .unwrap_or_else(|| summary.as_ref().map_or(0, |s| s.provenance.covered_through));
         let count: u64 = tx
             .query_row(
-                "SELECT COUNT(*) FROM messages WHERE session_id=?1",
-                [session],
+                "SELECT COUNT(*) FROM messages WHERE session_id=?1 AND id>?2",
+                params![session, channel_cutoff.unwrap_or(0)],
                 |r| r.get(0),
             )
             .map_err(storage_error)?;

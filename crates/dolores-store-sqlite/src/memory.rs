@@ -3,7 +3,7 @@ use dolores_core::{
     MemoryDraft, MemoryPreference, MemoryScope, MAX_MEMORY_RECORDS_PER_SCOPE,
     MAX_PREFERENCES_PER_SCOPE,
 };
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 
 const CONFLICT: &str =
     "Memory preference changed or was deleted. Cancel, refresh and review it again.";
@@ -14,6 +14,20 @@ pub(super) fn scope_key(root: Option<&str>) -> Result<&str, String> {
         }
         _ => Ok(root.unwrap_or("")),
     }
+}
+
+fn memory_key(
+    connection: &Connection,
+    root: Option<&str>,
+    channel: Option<&str>,
+) -> Result<String, String> {
+    if let Some(channel) = channel {
+        return super::channel::memory_space(connection, channel)?
+            .map(|(key, _)| key)
+            .filter(|key| super::channel::is_isolated_memory(key))
+            .ok_or_else(|| "Channel memory changed. Refresh and review the current scope.".into());
+    }
+    Ok(scope_key(root)?.into())
 }
 pub(super) fn decode(data: String) -> Result<MemoryPreference, String> {
     let value: MemoryPreference = serde_json::from_str(&data)
@@ -97,9 +111,24 @@ impl SqliteStore {
     pub(super) fn read_memory(&self, root: Option<&str>) -> Result<Vec<MemoryPreference>, String> {
         let root = scope_key(root)?;
         let conn = self.lock()?;
-        let mut query = conn.prepare("SELECT root,data FROM memory_preferences WHERE root='' OR (root=?1 AND ?1!='') ORDER BY root,id LIMIT 281").map_err(storage_error)?;
+        Self::read_memory_space(&conn, root)
+    }
+    pub(super) fn read_session_memory(
+        &self,
+        session: Option<&str>,
+    ) -> Result<Vec<MemoryPreference>, String> {
+        let Some(session) = session else {
+            return self.read_memory(None);
+        };
+        let conn = self.lock()?;
+        let (root, _) = super::automatic_memory::scope(&conn, session)?;
+        Self::read_memory_space(&conn, &root)
+    }
+    fn read_memory_space(conn: &Connection, root: &str) -> Result<Vec<MemoryPreference>, String> {
+        let include_profile = !super::channel::is_isolated_memory(root);
+        let mut query = conn.prepare("SELECT root,data FROM memory_preferences WHERE root=?1 OR (?2 AND root='') ORDER BY root,id LIMIT 281").map_err(storage_error)?;
         let rows = query
-            .query_map([root], |row| {
+            .query_map(params![root, include_profile], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(storage_error)?;
@@ -138,7 +167,7 @@ impl SqliteStore {
         root: Option<&str>,
         draft: &MemoryDraft,
     ) -> Result<MemoryPreference, String> {
-        self.write_memory_with_sources(root, draft, None)
+        self.write_memory_with_sources(root, None, draft, None)
     }
     pub(super) fn write_suggested_memory(
         &self,
@@ -146,18 +175,20 @@ impl SqliteStore {
         draft: &MemoryDraft,
         sources: &[dolores_core::MemoryMessage],
     ) -> Result<MemoryPreference, String> {
-        self.write_memory_with_sources(root, draft, Some(sources))
+        self.write_memory_with_sources(root, None, draft, Some(sources))
     }
-    fn write_memory_with_sources(
+    pub(super) fn write_memory_with_sources(
         &self,
         root: Option<&str>,
+        channel: Option<&str>,
         draft: &MemoryDraft,
         sources: Option<&[dolores_core::MemoryMessage]>,
     ) -> Result<MemoryPreference, String> {
-        let root = scope_key(root)?;
         draft.validate()?;
         let mut conn = self.lock()?;
         let tx = conn.transaction().map_err(storage_error)?;
+        let root = memory_key(&tx, root, channel)?;
+        let root = root.as_str();
         match (&draft.origin, sources) {
             (None, None) => {}
             (Some(origin), Some(sources)) if draft.revision.is_none() => {
@@ -278,12 +309,22 @@ impl SqliteStore {
         id: &str,
         revision: u32,
     ) -> Result<(), String> {
-        let root = scope_key(root)?;
+        self.remove_memory_in_scope(root, None, id, revision)
+    }
+    pub(super) fn remove_memory_in_scope(
+        &self,
+        root: Option<&str>,
+        channel: Option<&str>,
+        id: &str,
+        revision: u32,
+    ) -> Result<(), String> {
         if !dolores_core::valid_memory_id(id) || revision == 0 {
             return Err("Memory preference identity is invalid.".into());
         }
         let mut conn = self.lock()?;
         let tx = conn.transaction().map_err(storage_error)?;
+        let root = memory_key(&tx, root, channel)?;
+        let root = root.as_str();
         let data: String = tx
             .query_row(
                 "SELECT data FROM memory_preferences WHERE id=?1 AND root=?2",

@@ -16,6 +16,7 @@ const installationServices = new Set([
   'sessions', 'sessionProjections', 'agents', 'doloresAgentFactory', 'systemPrompt', 'tools',
   'storage', 'storageDomain', 'storage.backend.dolores',
   'llm', 'sessionQuery',
+  'connection', 'credentials', 'typertGateway', 'sessionController', 'workspaceController',
 ]);
 const unsupportedAgentHooks = new Set([
   'agent/pre-step', 'agent/request', 'agent/request-error',
@@ -178,7 +179,7 @@ function installationContext(root, owned, hostLabels) {
   });
 }
 
-export function mountService(root, baseline, initialize = async () => {}) {
+export function mountService(root, baseline, initialize = async () => {}, finishMount = async () => {}) {
   const shared = new Map(baseline.corePackages.map(entry => [entry.name, entry.version]));
   const mounts = new Map();
   const origins = new Map();
@@ -187,6 +188,9 @@ export function mountService(root, baseline, initialize = async () => {}) {
   const unguard = root.on('internal/listener', function (name) {
     const owned = this[mountScope];
     if (!owned || !unsupportedAgentHooks.has(name)) return;
+    // The exclusive channel package registers this observation for its
+    // standalone bridge. The connector never emits DSH assistant frames.
+    if (owned.externalChannel && name === 'agent/assistant-stream') return;
     const message = 'Native Dolores does not yet provide DSH hook ' + name + '.';
     if (owned.state === 'mounting') owned.unavailableHook ??= message;
     refuse(message);
@@ -293,6 +297,7 @@ export function mountService(root, baseline, initialize = async () => {}) {
       source.dependencies = bindDependencies(plan, source, mounts, shared);
       source.generation = randomUUID();
       owned = { source, revision: plan.revision, digest: plan.digest, labels: new Map(), state: 'mounting' };
+      owned.externalChannel = Boolean(plan.channel);
       mounts.set(plan.installation, owned);
       origins.set(source.directory, owned);
       const modules = [];
@@ -315,12 +320,13 @@ export function mountService(root, baseline, initialize = async () => {}) {
       let failedRow;
       owned.fiber = installationContext(root, owned, hostLabels).plugin(async ctx => {
         if (plan.authority !== undefined) bindAgentOwner(ctx, plan.authority);
-        owned.services = await initialize(ctx, plan.authority);
+        owned.services = await initialize(ctx, plan.authority, plan.channel);
         for (const [row, plugin] of modules) {
           signal.throwIfAborted();
           failedRow = row.id;
           owned.unavailableHook = undefined;
-          const fiber = ctx.plugin(plugin, row.config ?? undefined);
+          const config = plan.channel ? { dshHome: plan.channel.home, rpcAuthority: 'loopback' } : row.config ?? undefined;
+          const fiber = ctx.plugin(plugin, config);
           await fiber;
           if (fiber.state !== active) {
             if (owned.unavailableHook) refuse(owned.unavailableHook);
@@ -335,6 +341,7 @@ export function mountService(root, baseline, initialize = async () => {}) {
           }
           failedRow = undefined;
         }
+        await finishMount(ctx, owned.services, plan, signal);
       });
       await owned.fiber;
       signal.throwIfAborted();
@@ -378,5 +385,6 @@ export function mountService(root, baseline, initialize = async () => {}) {
     unguard();
     hook.deregister();
   };
-  return { mount, unmount, prompt: route('prompt'), tool: route('tool'), close };
+  return { mount, unmount, prompt: route('prompt'), tool: route('tool'), deliver: route('deliver'),
+    channelStatus: route('channelStatus'), channelTarget: route('channelTarget'), close };
 }

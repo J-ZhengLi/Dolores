@@ -1132,6 +1132,199 @@ fn desktop_settings_owns_service_mount_stop_disable_and_quit() {
 
 #[test]
 #[ignore = "explicit pinned Node executable and staged DSH runtime required"]
+fn native_channel_listener_delivers_one_turn_through_the_owned_dsh_host() {
+    use crate::{
+        plugin_bundles::{cache::Cache, host::Request},
+        Command,
+    };
+    use dolores_core::{SessionStore, SessionWorkspace, SkillScope};
+    use std::sync::{atomic::Ordering::SeqCst, Arc};
+    let (mut engine, store, provider, profile) = crate::conversation_tests::fixture();
+    engine.dsh_runtime = Some(PathBuf::from(
+        std::env::var_os("DOLORES_DSH_TEST_RUNTIME").expect("Select a staged DSH runtime."),
+    ));
+    store
+        .create_workspace_session("selected", &SessionWorkspace::default())
+        .unwrap();
+    let directory = profile.path().join("channel-package");
+    let marker = profile.path().join("channel-receipt.jsonl");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(
+        directory.join("package.json"),
+        serde_json::to_vec(&json!({
+            "name":"@xmanrui/dsh-im","version":"5.7.0","main":"index.js","type":"module","dsh":{}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let fixture = include_str!("../../../../adapters/dsh/transport/fixtures/channel.mjs")
+        .replace("FIXTURE_MARKER", &serde_json::to_string(&marker).unwrap());
+    std::fs::write(directory.join("index.js"), fixture).unwrap();
+    let mut plugin = installed_dsh(&Cache::open(profile.path()).unwrap(), &directory);
+    plugin.revision = 1;
+    plugin.enabled = true;
+    plugin.active_digest = Some(plugin.versions[0].snapshot.digest.clone());
+    store.save_plugin_installation(&plugin, None).unwrap();
+    let engine = Arc::new(engine);
+    let request = serde_json::from_value(
+        json!({"action":"create","installation":plugin.id,"revision":1,
+        "config":{"domain":"lark","appId":"cli_fixture","botOpenId":"ou_fixture_bot",
+                  "ownerOpenId":"ou_fixture_owner","secret":"fixture-placeholder"}}),
+    )
+    .unwrap();
+    engine
+        .call_with_dsh(Command::ChannelSettings { request })
+        .unwrap();
+    engine
+        .call_with_dsh(Command::PluginBundles {
+            session: "selected".into(),
+            scope: SkillScope::Global,
+            request: Request::StartServices {
+                id: plugin.id.clone(),
+                revision: 1,
+            },
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let status = engine.dsh_service_status(&plugin.id);
+        assert!(status["state"] != "failed", "{status}");
+        if std::fs::read_to_string(&marker)
+            .unwrap_or_default()
+            .contains("delivery")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Channel fixture timed out. Status {status}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let first: Vec<_> = std::fs::read_to_string(&marker)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect();
+    assert_eq!(
+        first,
+        [
+            json!({"kind":"receive","accepted":true,"deduplicated":true}),
+            json!({"kind":"delivery","text":"Native Dolores reply"})
+        ]
+    );
+    assert_eq!(provider.calls.load(SeqCst), 1);
+    let settings = |value| {
+        engine.call_with_dsh(Command::ChannelSettings {
+            request: serde_json::from_value(value).unwrap(),
+        })
+    };
+    let binding = store.private_channel_destinations().unwrap().remove(0);
+    let route: dolores_core::channel::CompanionRoute = serde_json::from_value(settings(json!({
+        "action":"companionDestination","session":binding.session,"bindingRevision":binding.revision,"revision":0,
+    })).unwrap()).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let minute = (now / 60 % 1440) as u16;
+    let mut state = store.companion_state().unwrap();
+    state.policy.enabled = true;
+    state.policy.model = "fixture".into();
+    state.policy.start = (minute + 1380) % 1440;
+    state.policy.end = (minute + 60) % 1440;
+    state.next_opportunity = Some(now);
+    store.save_companion_state(&state, state.revision).unwrap();
+    let candidate = dolores_core::companionship::CompanionCandidate {
+        id: "fixture-initiative".into(),
+        policy_revision: state.policy.revision,
+        created: now,
+        expires: now + dolores_core::companionship::EXPIRY,
+        workspace: Default::default(),
+        kind: "chat".into(),
+        body: String::new(),
+        citation: None,
+        source: None,
+        channel: Some(route),
+    };
+    assert!(store
+        .claim_companion(now, true, false, 0, candidate.clone())
+        .unwrap()
+        .is_some());
+    assert!(store
+        .finish_companion(
+            &candidate.id,
+            Some("Would a short example help today?"),
+            None,
+            None,
+            now,
+            true,
+            false
+        )
+        .unwrap()
+        .is_some());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !std::fs::read_to_string(&marker)
+        .unwrap()
+        .contains("Would a short example help today?")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "Initiative was not delivered through the owned host."
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let connector = store.channel_accounts().unwrap().remove(0);
+    settings(json!({"action":"unlink","account":connector.id,"revision":connector.revision}))
+        .unwrap();
+    let unlinked = settings(json!({"action":"list"})).unwrap();
+    assert_eq!(unlinked["items"][0]["hasCredential"], false);
+    assert_eq!(unlinked["items"][0]["account"]["enabled"], false);
+    assert!(std::fs::read_to_string(&marker).unwrap().contains("closed"));
+    let revision = unlinked["items"][0]["account"]["revision"]
+        .as_u64()
+        .unwrap();
+    settings(json!({"action":"replaceSecret","account":connector.id,"revision":revision,"secret":"fixture-placeholder"})).unwrap();
+    settings(
+        json!({"action":"setEnabled","account":connector.id,"revision":revision,"enabled":true}),
+    )
+    .unwrap();
+    engine
+        .call_with_dsh(Command::PluginBundles {
+            session: "selected".into(),
+            scope: SkillScope::Global,
+            request: Request::StartServices {
+                id: plugin.id.clone(),
+                revision: 1,
+            },
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while std::fs::read_to_string(&marker)
+        .unwrap()
+        .matches("\"receive\"")
+        .count()
+        != 2
+    {
+        assert!(
+            Instant::now() < deadline,
+            "Listener did not recover after explicit reconnect."
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(provider.calls.load(SeqCst), 1);
+    engine.call_with_dsh(Command::Shutdown).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&marker)
+            .unwrap()
+            .matches("\"closed\"")
+            .count(),
+        2
+    );
+}
+
+#[test]
+#[ignore = "explicit pinned Node executable and staged DSH runtime required"]
 fn desktop_composes_reviewed_dependencies_and_revokes_dependents_without_stopping_other_mounts() {
     use crate::{
         plugin_bundles::{cache::Cache, host::Request},

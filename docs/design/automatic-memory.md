@@ -1,5 +1,13 @@
 # Automatic preferences — brick 4.4
 
+Native Feishu/Lark conversations learn and recall in a store-owned channel
+scope by default. A verified private binding may explicitly share the desktop
+scope. A group binding cannot share it. Changing the link excludes earlier
+transcript context from later model requests and preserves the saved transcript.
+Learning claims remain tied to committed input. Changing the scope before
+publication invalidates an in-flight claim. Desktop Memory can inspect, edit or
+forget scoped channel preferences from the owning chat.
+
 This is the implemented narrow preference-learning contract. Broader automatic
 facts, decisions and source-backed recall are planned in milestone 21 under the
 [memory/scheduling specification](memory-scheduling-companionship.md); the planning

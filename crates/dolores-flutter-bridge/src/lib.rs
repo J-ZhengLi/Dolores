@@ -10,6 +10,7 @@ mod automatic_memory;
 mod automatic_task_tests;
 mod browser;
 mod changes;
+mod channel;
 #[cfg(test)]
 mod checkpoint_tests;
 mod checkpoints;
@@ -302,6 +303,10 @@ enum Command {
         #[serde(default)]
         scope: dolores_core::SkillScope,
         request: plugin_bundles::host::Request,
+    },
+    #[cfg(windows)]
+    ChannelSettings {
+        request: channel::settings::Request,
     },
     History {
         request: history_search::Request,

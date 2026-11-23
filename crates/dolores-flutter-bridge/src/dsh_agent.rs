@@ -199,7 +199,7 @@ impl<'a> Port<'a> {
         Ok(())
     }
 
-    fn current(&self) -> Result<(), String> {
+    pub(super) fn current(&self) -> Result<(), String> {
         if self.lifetime.is_cancelled()
             || self.engine.conversation_epoch == 0
             || self

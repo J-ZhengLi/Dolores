@@ -685,6 +685,36 @@ shows the original range after reopening the chat.
 new file. **Remove import** removes Dolores's copy when it has no linked native
 continuation. The original file or Codex thread stays available at its source.
 
+## Feishu and Lark
+
+In **Settings → Plugin bundles**, enable the reviewed global `dsh-im` 5.7.0
+installation with its dependencies. Open **Set up Feishu or Lark**, enter the
+app identity, the bot and owner Open IDs, and the app secret. Choose **Start
+services** when ready for the bot to receive and reply. Group mentions require a
+separate switch during setup. The listener accepts human text and keeps each
+principal and conversation in its own Dolores chat by default.
+
+Open **Chat details → Channel activity** in a channel conversation to see recent
+delivery attempts, stop the current turn or answer a pending question. On a
+private channel, you can reply to the original message with `/stop` followed by
+the current native run ID. An unknown delivery outcome stays visible for review
+in the channel. The native conversation and reply remain saved.
+
+**Share desktop memory** explicitly links one private principal to the desktop
+memory scope. Changing the link starts a fresh model context and keeps the old
+transcript available for inspection. **Unlink connector** stops the listener,
+removes its app secret and revokes links to desktop memory.
+
+**Deliver check-ins here** selects a reviewed private chat for Companionship.
+Enable check-ins and set their hours and frequency in **Companionship**. Use
+**Scheduled → Task actions → Result delivery** to choose a destination for a
+task's future saved text results. Scheduled delivery follows the allowed hours
+in Companionship settings. Both types retain a local copy.
+
+An already running listener stays active when Dolores minimizes to the tray.
+**Stop services** stops that listener. **Quit** closes the owned worker.
+Starting Dolores again leaves listeners stopped until you choose **Start services**.
+
 ## Data and portable previews
 
 Windows portable previews require the [Microsoft Visual C++ x64 runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170). Extract all files together and open `dolores_flutter.exe`; moving the EXE alone breaks the app. The ZIP does not include a model or install system dependencies. A checksum detects corruption; an unsigned local preview is not an authenticated public release.

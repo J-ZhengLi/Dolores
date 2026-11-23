@@ -82,6 +82,16 @@ impl Client {
         payload: Value,
         cancel: CancellationToken,
     ) -> Result<Value, String> {
+        self.call_with_deadline(method, payload, cancel, REQUEST).await
+    }
+
+    pub(super) async fn call_with_deadline(
+        &self,
+        method: &str,
+        payload: Value,
+        cancel: CancellationToken,
+        timeout: Duration,
+    ) -> Result<Value, String> {
         if !valid_method(method) {
             return Err("Invalid DSH method.".into());
         }
@@ -94,7 +104,7 @@ impl Client {
                 method: method.into(),
                 payload,
                 cancel,
-                deadline: Instant::now() + REQUEST,
+                deadline: Instant::now() + timeout,
                 reply,
             })
             .map_err(|error| match error {

@@ -186,6 +186,28 @@ supported tray mode. Quit ends owned listeners; startup recovery is inert until
 policy permits service resumption. No OS service, cloud relay, wake-from-sleep or
 operation while the machine is off is implied.
 
+The first Windows connector mounts the reviewed global dsh-im 5.7.0 host with a
+profile-owned Feishu or Lark configuration and a vault-backed app secret. The
+profile is configured for exclusive intake before the worker mounts the plugin.
+The companion uses the package's public same-host text service. The service
+negotiates capabilities for each authenticated bot. Management routes stay
+local to the installation until a reviewed client surface can use them.
+
+Schema 62 persists original normalized ingress with the native queue, and the
+checked reply intent with a final saved response. Stable message IDs conflict
+on changed text or route. Platform acknowledgement is recorded separately from
+the native reply. A confirmed pre-send unavailability can retry transport with
+bounded backoff. Interrupted or ambiguous attempts wait for review.
+
+Explicit private text Stop binds the acting principal, the quoted original
+message and the exact run. Pending questions remain answerable in Dolores.
+The first connector accepts text and declines unsupported rich decisions.
+Group or unknown principals use isolated chats and memory. A later private
+memory link change cuts off the earlier model context while retaining evidence.
+The checked proactive route is explicitly selected for one active check-in
+destination or an individual schedule. The store rechecks that selection and
+its source before dispatch.
+
 ### History and UI
 
 Prefer DSH session ZIPs and documented Codex paginated reads. Keep raw records,

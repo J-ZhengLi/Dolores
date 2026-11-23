@@ -191,6 +191,7 @@ impl Engine {
                 Some(created["session"]["id"].as_str().unwrap().to_owned())
             }
         };
+        let channel_session = self.store.is_channel_session(session.as_deref().unwrap())?;
         let scope = self.conversation_scope(session.as_deref().unwrap())?;
         let worktree_pins = self.pin_worktree(session.as_deref().unwrap())?;
         active.check_scope(id, &scope)?;
@@ -251,7 +252,7 @@ impl Engine {
         if goal_start.is_some() && planning_state.planning {
             return Err("Accept and explicitly execute the plan before starting this goal.".into());
         }
-        let selected_skills = if scheduled.is_some() {
+        let selected_skills = if scheduled.is_some() || channel_session {
             vec![]
         } else if let Some(input) = &queued_input {
             input.selected_skills.clone()
@@ -388,21 +389,23 @@ impl Engine {
             }
         }
         let workspace = saved.and_then(|s| s.root).map(PathBuf::from).or(workspace);
-        let workspace = if observation.is_some() {
+        let workspace = if observation.is_some() || channel_session {
             None
         } else {
             workspace
         };
         // Scheduling tools are always offered on human turns. The model
         // interprets intent in the user's language without keyword routing.
-        let scheduling_available = scheduled.is_none() && desktop_capture.is_none();
+        let scheduling_available =
+            scheduled.is_none() && desktop_capture.is_none() && !channel_session;
         let run_id = uuid::Uuid::new_v4().to_string();
         let cancel = match &submission {
             #[cfg(windows)]
             Some(Submission::Plugin { lifetime, .. }) => lifetime.child_token(),
             _ => CancellationToken::new(),
         };
-        let compatibility = if scheduled.is_none() && desktop_capture.is_none() {
+        let compatibility = if scheduled.is_none() && desktop_capture.is_none() && !channel_session
+        {
             Some(Arc::new(self.codex_snapshot(session.as_deref())?))
         } else {
             None
@@ -574,6 +577,7 @@ impl Engine {
         if scheduled.is_none()
             && desktop_capture.is_none()
             && !planning_state.planning
+            && !channel_session
             && cfg!(windows)
         {
             tools.push(Arc::new(desktop_access::RequestAccess));
@@ -605,19 +609,22 @@ impl Engine {
                 .with_skills_directory(self.global_skills_directory.clone()),
             ));
         }
-        let compaction_provider =
-            if desktop_capture.is_none() && self.store.auto_compact(session.as_deref().unwrap())? {
-                Some(
-                    self.connection
-                        .lock()
-                        .map_err(|_| "Connection unavailable.")?
-                        .compaction_provider()?,
-                )
-            } else {
-                None
-            };
+        let compaction_provider = if !channel_session
+            && desktop_capture.is_none()
+            && self.store.auto_compact(session.as_deref().unwrap())?
+        {
+            Some(
+                self.connection
+                    .lock()
+                    .map_err(|_| "Connection unavailable.")?
+                    .compaction_provider()?,
+            )
+        } else {
+            None
+        };
         let settings = provider.request_settings();
-        let reflection_provider = if !planning_state.planning
+        let reflection_provider = if !channel_session
+            && !planning_state.planning
             && goal_start.is_none()
             && desktop_capture.is_none()
             && session
@@ -652,7 +659,9 @@ impl Engine {
         } else {
             None
         };
-        let package_candidates = if let Some(o) = &scheduled {
+        let package_candidates = if channel_session {
+            vec![]
+        } else if let Some(o) = &scheduled {
             o.snapshot.skill.clone().into_iter().collect()
         } else {
             self.available_skills(session.as_deref())?
@@ -671,7 +680,7 @@ impl Engine {
         if let Some(reader) = &skill_resources {
             tools.push(reader.clone());
         }
-        if scheduled.is_none() && desktop_capture.is_none() {
+        if scheduled.is_none() && desktop_capture.is_none() && !channel_session {
             if let Some(profile) = self.workspace_directory.as_ref().and_then(|p| p.parent()) {
                 let mut roots = vec![dolores_core::skill_packages::GLOBAL_ROOT.to_owned()];
                 if let Some(root) = self.store.workspace(session.as_deref().unwrap())?.root {
@@ -986,7 +995,7 @@ impl Engine {
             approval
         };
         let approval: Arc<dyn dolores_core::ToolApproval> =
-            if scheduled.is_none() && desktop_capture.is_none() {
+            if scheduled.is_none() && desktop_capture.is_none() && !channel_session {
                 Arc::new(task_inputs::SteeringApproval {
                     global_skills_directory: self.global_skills_directory.clone(),
                     resources: skill_resources.clone(),
@@ -1017,7 +1026,7 @@ impl Engine {
             provider: recovery_provider,
             log: log.clone(),
         });
-        let hooks = if planning_state.planning {
+        let hooks = if planning_state.planning || channel_session {
             None
         } else {
             let root = self.store.workspace(session.as_deref().unwrap())?.root;
@@ -1176,7 +1185,7 @@ impl Engine {
             let can_learn=matches!(learning_claim,Ok(true));
             // A failed check can justify inspecting a skill. Its approved,
             // completed reads remain evidence even while the task is paused.
-            let knowledge_update = if can_learn && desktop_capture.is_none() && pause_reason.is_none_or(|reason|reason==dolores_core::PauseReason::CommandReview) { learning_session.as_deref().and_then(|s|knowledge::learn(store.as_ref(),s).unwrap_or_else(|e|Some(format!("{e} Reply saved; refresh Project knowledge before retrying. No automatic retry.")))) } else {None};
+            let knowledge_update = if can_learn && !channel_session && desktop_capture.is_none() && pause_reason.is_none_or(|reason|reason==dolores_core::PauseReason::CommandReview) { learning_session.as_deref().and_then(|s|knowledge::learn(store.as_ref(),s).unwrap_or_else(|e|Some(format!("{e} Reply saved; refresh Project knowledge before retrying. No automatic retry.")))) } else {None};
             let learning_update = if can_learn && desktop_capture.is_none(){if let Some(s)=learning_session.as_deref(){adaptation::reflect(store.clone(),reflection_provider,s,&learning_model,cancel.clone(),&output,id).await.unwrap_or_else(|e|Some(format!("{e} Saved reply and prior evidence remain; inspect Skills → Learning. No retry.")))}else{None}}else{learning_claim.err()};
             let memory_update = if can_learn && !paused {
                 if let (Some(session), Some(learner)) = (learning_session, learner) {
@@ -1343,7 +1352,7 @@ pub(super) async fn execute(
     let codex_project = compatibility
         .as_ref()
         .is_some_and(|c| c.owns_project_guidance());
-    let (session, history, count, guidance, memories, session_summary, skills) =
+    let (session, history, count, guidance, memories, session_summary, skills, channel_session) =
         blocking(move || {
             let session = match session {
                 Some(id) => id,
@@ -1351,14 +1360,16 @@ pub(super) async fn execute(
             };
             let (history, count, session_summary) =
                 reader.summary_context_history_bytes(&session, context_bytes)?;
-            let guidance = if codex_project {
+            let channel_session = reader.is_channel_session(&session)?;
+            let guidance = if codex_project || channel_session {
                 None
             } else {
                 instructions::effective_instructions(reader.as_ref(), Some(&session))?
             };
             let memories = memory::recall_for_session(reader.as_ref(), Some(&session))?;
-            let skills = if let Some(o) = scheduling::for_run(reader.as_ref(), Some(&session), id)?
-            {
+            let skills = if channel_session {
+                Vec::new()
+            } else if let Some(o) = scheduling::for_run(reader.as_ref(), Some(&session), id)? {
                 o.snapshot.skill.into_iter().collect()
             } else {
                 match available_skills.clone() {
@@ -1374,6 +1385,7 @@ pub(super) async fn execute(
                 memories,
                 session_summary,
                 skills,
+                channel_session,
             ))
         })
         .await?;
@@ -1539,7 +1551,11 @@ pub(super) async fn execute(
     if let Some(reader) = &skill_resources {
         reader.bind(&skill_sources)?;
     }
-    let knowledge_facts = knowledge::facts(store.as_ref(), &session)?;
+    let knowledge_facts = if channel_session {
+        Vec::new()
+    } else {
+        knowledge::facts(store.as_ref(), &session)?
+    };
     let context = dolores_core::knowledge_context(context, &knowledge_facts)?;
     let mut context = dolores_core::prepare_summary_context(context, session_summary.as_ref())?;
     if scheduling_metadata {
@@ -1605,16 +1621,20 @@ pub(super) async fn execute(
         provider.context_window_tokens(),
         settings.unwrap_or_default(),
     )?;
-    let recalled_images = memory::recall_image(
-        store.as_ref(),
-        &session,
-        &mut context,
-        &mut memory_context,
-        &specs,
-        provider.context_window_tokens(),
-        settings.unwrap_or_default(),
-        &model,
-    )?;
+    let recalled_images = if channel_session {
+        Vec::new()
+    } else {
+        memory::recall_image(
+            store.as_ref(),
+            &session,
+            &mut context,
+            &mut memory_context,
+            &specs,
+            provider.context_window_tokens(),
+            settings.unwrap_or_default(),
+            &model,
+        )?
+    };
     let (context, tokens) = dolores_core::prepare_token_context(
         context,
         &specs,

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import 'app_dropdown.dart';
 import 'bridge.dart';
+import 'channel_connector.dart';
 import 'inspector.dart';
 import 'form_field_layout.dart';
 
@@ -655,6 +656,20 @@ class _PluginBundlesState extends State<PluginBundles> {
       ),
       if (services?['state'] == 'starting') const Text('Starting services…'),
       if (services?['error'] case final String message) Text(message),
+      if (scope == 'global' &&
+          installation!['namespace'] == '@xmanrui/dsh-im' &&
+          manifest['version'] == '5.7.0' &&
+          installation!['enabled'] == true)
+        ChannelConnector(
+          key: ValueKey(
+            [installation!['id'], installation!['revision']].join(':'),
+          ),
+          bridge: widget.bridge,
+          installation: installation!['id'] as String,
+          revision: installation!['revision'] as int,
+          serviceRunning: runningServices,
+          onChanged: () => act(load),
+        ),
       const SizedBox(height: 12),
       details('Skills', [
         for (final skill in manifest['skills'] as List? ?? [])

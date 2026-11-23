@@ -96,6 +96,8 @@ pub struct CompanionCandidate {
     pub body: String,
     pub citation: Option<String>,
     pub source: Option<CompanionSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<crate::channel::CompanionRoute>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -296,6 +298,7 @@ mod tests {
             body: String::new(),
             citation: None,
             source: None,
+            channel: None,
         }
     }
     #[test]

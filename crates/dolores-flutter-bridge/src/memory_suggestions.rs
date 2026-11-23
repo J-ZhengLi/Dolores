@@ -246,29 +246,32 @@ impl Engine {
             .get(index)
             .and_then(Option::as_ref)
             .ok_or(EXPIRED)?;
-        let root = match scope {
-            MemoryScope::All => None,
-            MemoryScope::Folder => Some(
-                root.as_deref()
-                    .ok_or("Memory folder preferences need an existing working folder.")?,
-            ),
-        };
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as i64;
-        let result = self.store.save_suggested_memory_preference(
-            root,
-            &MemoryDraft {
-                id: uuid::Uuid::new_v4().to_string(),
-                revision: None,
-                title: input.title,
-                text: input.text,
-                enabled: input.enabled,
-                origin: Some(candidate.origin(session, model, timestamp)),
-            },
-            messages,
-        )?;
+        let draft = MemoryDraft {
+            id: uuid::Uuid::new_v4().to_string(),
+            revision: None,
+            title: input.title,
+            text: input.text,
+            enabled: input.enabled,
+            origin: Some(candidate.origin(session, model, timestamp)),
+        };
+        let result = if let Some(channel) = self.channel_memory_scope(Some(session), scope)? {
+            self.store
+                .save_channel_memory(channel, &draft, Some(messages))?
+        } else {
+            let root = match scope {
+                MemoryScope::All => None,
+                MemoryScope::Folder => Some(
+                    root.as_deref()
+                        .ok_or("Memory folder preferences need an existing working folder.")?,
+                ),
+            };
+            self.store
+                .save_suggested_memory_preference(root, &draft, messages)?
+        };
         candidates[index] = None;
         Ok(json!(result))
     }

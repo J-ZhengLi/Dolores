@@ -59,8 +59,10 @@ recovery, stops owned work and exits. Saved data is retained; a failed checkpoin
 cannot guarantee recovery of the latest unsaved edits or veto Quit.
 
 Minimize creates the Windows tray icon before hiding. Current runs and terminals
-stay in the same process; new scheduled dispatch while hidden follows the saved
-background policy. Companionship stays quiet. A tray failure retains/restores the
+stay in the same process. New scheduled dispatch while hidden follows the saved
+background policy. Desktop check-ins stay quiet. An already running Feishu/Lark
+listener stays owned in tray and can deliver explicitly selected channel check-ins.
+Quit releases the listener with its DSH worker. A tray failure retains/restores the
 visible window and offers an explicit Quit. Open/another launch restores the same
 profile owner, and tray Quit exits without reopening the window. No startup entry,
 second process, OS wake promise or automatic effect approval is introduced.
