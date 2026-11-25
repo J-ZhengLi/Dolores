@@ -31,6 +31,8 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   availability_=std::make_unique<DoloresAvailability>(GetHandle(),flutter_controller_->engine()->messenger());
+  web_panel_ = std::make_unique<WebPanel>(flutter_controller_->view()->GetNativeWindow(),
+                                         flutter_controller_->engine()->messenger());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -45,6 +47,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  web_panel_.reset();
   availability_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;

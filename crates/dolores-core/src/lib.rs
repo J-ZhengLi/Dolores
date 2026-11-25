@@ -40,6 +40,7 @@ pub mod channel;
 pub mod conversation;
 pub mod harness_task;
 mod shared_budget;
+pub mod web_panel;
 pub use shared_budget::*;
 mod settings;
 pub use settings::*;
@@ -400,6 +401,31 @@ pub mod skill_packages;
 mod task_segment_tests;
 mod task_segments;
 pub trait SessionStore: Send + Sync {
+    fn web_artifacts(&self, _: &str, _: i64) -> Result<Vec<web_panel::Artifact>, String> {
+        Err("Saved web artifacts are unavailable in this store.".into())
+    }
+    fn web_artifact_state(
+        &self,
+        _: &web_panel::Source,
+    ) -> Result<Option<serde_json::Value>, String> {
+        Err("Saved web artifacts are unavailable in this store.".into())
+    }
+    fn save_web_artifact_state(
+        &self,
+        _: &web_panel::Source,
+        _: &serde_json::Value,
+    ) -> Result<(), String> {
+        Err("Saved web artifacts are unavailable in this store.".into())
+    }
+    fn enqueue_web_action(
+        &self,
+        _: &web_panel::Source,
+        _: &str,
+        _: &str,
+        _: &serde_json::Value,
+    ) -> Result<harness_task::TaskInputs, String> {
+        Err("Web artifact actions are unavailable in this store.".into())
+    }
     fn stage_history_import(
         &self,
         _: history_import::Snapshot,

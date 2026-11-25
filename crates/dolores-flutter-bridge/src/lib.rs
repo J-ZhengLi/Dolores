@@ -85,6 +85,8 @@ mod run_journal;
 mod scheduled_edits;
 mod scheduling;
 mod scoped_guidance;
+#[cfg(windows)]
+mod web_panel;
 #[cfg(test)]
 use dolores_core::preview_context;
 pub mod plugin_bundles;
@@ -199,6 +201,8 @@ struct Engine {
     dsh_runtime: Option<PathBuf>,
     #[cfg(windows)]
     dsh_hosts: Mutex<dsh_host::Registry>,
+    #[cfg(windows)]
+    web_panel: Mutex<Option<web_panel::Mount>>,
     skill_draft_review: Arc<Mutex<Option<skill_drafts::DraftReview>>>,
     global_skills_directory: Option<PathBuf>,
     memory_review: Arc<Mutex<Option<memory_suggestions::MemoryReview>>>,
@@ -307,6 +311,11 @@ enum Command {
     #[cfg(windows)]
     ChannelSettings {
         request: channel::settings::Request,
+    },
+    #[cfg(windows)]
+    WebPanel {
+        session: String,
+        request: web_panel::Request,
     },
     History {
         request: history_search::Request,
@@ -1133,6 +1142,8 @@ impl Engine {
             package_review: Mutex::new(None),
             history_capture: Mutex::new(None),
             plugin_management: Arc::new(Mutex::new(Default::default())),
+            #[cfg(windows)]
+            web_panel: Mutex::new(None),
             #[cfg(windows)]
             dsh_runtime: None,
             #[cfg(windows)]

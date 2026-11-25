@@ -1,0 +1,64 @@
+:root {
+  color-scheme: light;
+  font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
+  color: #292929;
+  background: #fafafa;
+  --background: #fafafa;
+  --foreground: #292929;
+  --muted-foreground: #70706e;
+  --border: #e3e3e0;
+  --card: white;
+  --accent: #454744;
+  --dsw-alias-bg-base: var(--background);
+  --dsw-alias-bg-layer-1: var(--background);
+  --dsw-alias-bg-layer-2: var(--card);
+  --dsw-alias-bg-layer-3: var(--card);
+  --dsw-alias-bg-module-platform: var(--card);
+  --dsw-alias-interactive-bg-hover: color-mix(in srgb, var(--foreground) 7%, var(--card));
+  --dsw-alias-label: var(--foreground);
+  --dsw-alias-label-primary: var(--foreground);
+  --dsw-alias-label-secondary: var(--muted-foreground);
+  --dsw-alias-label-tertiary: var(--muted-foreground);
+  --dsw-alias-label-caption: var(--muted-foreground);
+  --dsw-alias-border: var(--border);
+  --dsw-alias-border-l1: var(--border);
+  --dsw-alias-border-l2: var(--border);
+  --dsw-alias-state-business-primary: var(--accent);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  color: #efefef;
+  background: #1b1b1b;
+  --background: #1b1b1b;
+  --foreground: #efefef;
+  --muted-foreground: #a6a6a6;
+  --border: #3b3b3b;
+  --card: #262626;
+  --accent: #666a64;
+  --dsw-alias-state-business-primary: #a5b2c4;
+}
+
+body { margin: 0; }
+#panel { padding: 12px 16px; }
+.host-notice { margin: 0 0 12px; color: var(--muted-foreground); }
+:focus-visible { outline: 2px solid var(--foreground); outline-offset: 2px; }
+.genui-panel :is(input:not([type="range"], [type="checkbox"], [type="radio"], [type="color"]), textarea, select) {
+  color: var(--foreground);
+  background-color: var(--card);
+  border-color: var(--border);
+}
+.genui-panel :is(input, textarea)::placeholder { color: var(--muted-foreground); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+:root[data-reduced-motion] *, :root[data-reduced-motion] *::before, :root[data-reduced-motion] *::after {
+  animation-duration: 0.001ms !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}

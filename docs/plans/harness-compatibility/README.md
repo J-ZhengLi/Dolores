@@ -19,8 +19,8 @@ instructions for recreating public fixtures. The table below owns current status
 | [HC02](hc02.md) | Plugin bundles and portable Codex skills | HC00 | Complete for the declared Windows and fixture matrix | `6f9c406` |
 | [HC03](hc03.md) | DSH host, native AgentFactory and core service APIs | HC01, HC02 | Complete for the declared Windows runtime and fixture matrix | `e589f1d` |
 | [HC04](hc04.md) | Source-preserving history import and native continuation | HC01 | Complete for the declared readers and Windows fixture journey | `eb4244a` |
-| [HC05](hc05.md) | IM delivery, shared learning and native companionship | HC03 | Complete for the Windows text-only fixture matrix | — |
-| [HC06](hc06.md) | Generic web plugin surfaces and GenUI | HC03 | Next | — |
+| [HC05](hc05.md) | IM delivery, shared learning and native companionship | HC03 | Complete for the Windows text-only fixture matrix | `799ddca` |
+| [HC06](hc06.md) | Generic web plugin surfaces and GenUI | HC03 | Complete for the declared Windows and fixture matrix | — |
 | [HC07](hc07.md) | Advanced workflows and broader unchanged-plugin coverage | HC03, HC05, HC06 | Planned | — |
 | [HC08](hc08.md) | Integrated Windows qualification and release support matrix | HC01–HC07 | Planned | — |
 

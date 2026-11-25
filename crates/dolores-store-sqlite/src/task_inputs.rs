@@ -98,6 +98,51 @@ fn next_position(c: &Connection, s: &str, state: &TaskInputs) -> Result<u64, Str
     .map_err(storage_error)
 }
 
+pub(super) fn enqueue_web_action(
+    tx: &Connection,
+    session: &str,
+    id: String,
+    body: String,
+) -> Result<TaskInputs, String> {
+    text(&body)?;
+    let state = read(tx, session)?;
+    if let Some(old) = tx
+        .query_row(
+            "SELECT data FROM task_inputs WHERE id=?1 AND session=?2",
+            params![id, session],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(storage_error)?
+    {
+        let old: TaskInput = serde_json::from_str(&old).map_err(storage_error)?;
+        return if old.text == body {
+            Ok(state)
+        } else {
+            Err("This interaction was already submitted. Inspect the saved queue.".into())
+        };
+    }
+    save(
+        tx,
+        session,
+        &TaskInput {
+            origin: None,
+            id,
+            revision: 1,
+            position: next_position(tx, session, &state)?,
+            mode: InputMode::Queue,
+            text: body,
+            state: InputState::Pending,
+            run: None,
+            inspected: false,
+            selected_skills: vec![],
+            planning: super::planning::read(tx, session)?,
+        },
+    )?;
+    bump(tx, session, &state)?;
+    read(tx, session)
+}
+
 pub(super) fn enqueue_plugin_steering(
     tx: &Connection,
     s: &str,

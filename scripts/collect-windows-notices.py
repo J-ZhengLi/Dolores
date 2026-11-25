@@ -200,6 +200,10 @@ def collect(sdk, directory, bundle, target='windows-x64'):
         'https://github.com/google/material-design-icons', 'CC-BY-4.0 / Apache-2.0; see attribution',
         [ROOT/'assets/LICENSE.material-icons'], ROOT/'assets')
     if target == 'windows-x64':
+        version = portable.WEBVIEW2_VERSION
+        add('Microsoft WebView2 Loader', version, 'SDK',
+            'https://www.nuget.org/packages/Microsoft.Web.WebView2/' + version,
+            'BSD-3-Clause', [ROOT / name for name in portable.WEBVIEW2_NOTICES], ROOT)
         def runtime_json(name):
             return portable.read_json(runtime[name].open('rb'))
 
@@ -223,6 +227,10 @@ def collect(sdk, directory, bundle, target='windows-x64'):
             add('DSH inbox projection', upstream['commit'], 'DSH runtime',
                 upstream['repository'] + '/tree/' + upstream['commit'], 'MIT',
                 [base / 'runtime/vendor/LICENSE'], base)
+            for item in dsh['webPackages']:
+                add(item['package'], item['version'], 'DSH web client', item['source'],
+                    item['license'], [base / path for path in item['notices']], base)
+                components[-1]['integrity'] = item['integrity']
     notices = '\n'.join(parts).encode('utf-8')
     if len(notices) > 64*1024*1024: raise ValueError('Notice collection exceeds 64 MiB.')
     inventory = {'format': 1, 'platform': target, 'scope': 'conservative production/build dependency closure',
@@ -231,7 +239,9 @@ def collect(sdk, directory, bundle, target='windows-x64'):
                  'noticesSha256': hashlib.sha256(notices).hexdigest()}
     directory.mkdir(parents=True)
     (directory/'THIRD-PARTY-NOTICES.txt').write_bytes(notices)
-    (directory/'DEPENDENCIES.json').write_text(json.dumps(inventory, indent=2)+'\n', encoding='utf-8')
+    # The package verifier reads this inventory with a fixed byte budget. Keep
+    # the human-readable notices in their own file and serialize only the data here.
+    (directory/'DEPENDENCIES.json').write_text(json.dumps(inventory, separators=(',', ':'))+'\n', encoding='utf-8')
     return inventory
 
 def main():

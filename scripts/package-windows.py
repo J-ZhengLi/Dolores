@@ -27,7 +27,11 @@ RUNTIME = {
 }
 DOCUMENTS = {'START-HERE.md','USER_GUIDE.md','PRIVACY.md','LICENSE','CHANGELOG.md',
              'Start-Dolores.cmd','THIRD-PARTY-NOTICES.txt','DEPENDENCIES.json'}
+WEBVIEW2_VERSION = '1.0.4370.26'
+WEBVIEW2_NOTICES = tuple(f'assets/notices/webview2-{WEBVIEW2_VERSION}/{name}'
+                         for name in ('LICENSE.txt', 'NOTICE.txt'))
 AUDIT_INPUTS = ('Cargo.lock', 'apps/dolores_flutter/pubspec.lock',
+                'apps/dolores_flutter/windows/runner/webview_sdk.cmake', *WEBVIEW2_NOTICES,
                 'apps/dolores_flutter/pubspec.yaml', 'assets/LICENSE.material-icons',
                 'assets/notices/fxhash-0.2.1/NOTICE.txt',
                 'assets/notices/fxhash-0.2.1/LICENSE-APACHE',
@@ -218,6 +222,15 @@ def verify_archive(path):
                 for name,paths in expected_notices.items()
             }:
                 raise ValueError('Dependency notices differ from the bundled DSH runtime.')
+            expected_web = [
+                (item['package'], item['version'], [
+                    {'file': path, 'sha256': runtime[DSH_PREFIX + path]} for path in item['notices']
+                ]) for item in included_dsh['webPackages']
+            ]
+            recorded_web = [(item['name'], item['version'], item['notices'])
+                            for item in inventory['components'] if item.get('category') == 'DSH web client']
+            if recorded_web != expected_web:
+                raise ValueError('Dependency notices differ from the bundled DSH web client.')
         return manifest
 
 def package(bundle, directory, notice_directory):

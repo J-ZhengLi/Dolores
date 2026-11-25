@@ -1,13 +1,17 @@
 """Stage the pinned DSH runtime for Windows experiments and release qualification."""
 import argparse
+import base64
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import tarfile
 import time
+from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'adapters/dsh'
@@ -15,6 +19,10 @@ NODE_LICENSE = '5888dbb9a1d2b18f2c3e6c5f6af1b39de658372b402a0577b002777f14c62ace
 RUNTIME_DIR = 'dsh-runtime'
 INVENTORY = 'DEPENDENCIES.json'
 NODE_NOTICE = 'NODE-LICENSE'
+WEB_SOURCE = 'web-build/'
+WEB_NOTICES = 'web-notices/'
+WEB_ROOT_FILES = {'web/index.html', 'web/panel.js', 'web/panel.css', 'web/clients/dsh-im.js'}
+WEB_GENUI = {'echarts-core', 'echarts-full', 'icons', 'maplibre', 'mermaid', 'standalone-runtime', 'three'}
 ENTRYPOINTS = (
     'baseline.json', 'contracts.mjs', 'package.json', 'package-lock.json',
     'transport/framing.mjs', 'transport/peer.mjs',
@@ -23,6 +31,9 @@ ENTRYPOINTS = (
     'runtime/authority.mjs', 'runtime/session-query.mjs',
     'runtime/channel-services.mjs', 'runtime/text-channel.mjs',
     'runtime/vendor/inbox.mjs', 'runtime/vendor/LICENSE',
+    'web-build/package.json', 'web-build/package-lock.json', 'web-build/index.html',
+    'web-build/panel.css', 'web-build/panel.jsx', 'web-build/bridge.mjs',
+    'web-build/services.mjs', 'web-build/build.mjs',
 )
 
 
@@ -82,6 +93,81 @@ def validate_paths(files):
                 raise ValueError(f'DSH runtime file and directory conflict: {name}')
 
 
+def web_packages(baseline, lock):
+    pins = {item['name']: item for item in baseline['pluginCandidates']}
+    if lock['packages']['node_modules/@changfenhuang/dsh-genui']['integrity'] != pins[
+            '@changfenhuang/dsh-genui']['integrity']:
+        raise ValueError('GenUI browser code differs from the DSH baseline.')
+    packages = {}
+    for path, item in sorted(lock['packages'].items()):
+        if not path or item.get('dev'):
+            continue
+        name = path.rsplit('node_modules/', 1)[1]
+        if (not safe_member(path) or not item['resolved'].startswith('https://registry.npmjs.org/')
+                or not item['integrity'].startswith('sha512-') or item.get('link')):
+            raise ValueError(f'Unreviewed browser dependency: {path}')
+        packages[path] = dict(package=name, version=item['version'], source=item['resolved'],
+                              integrity=item['integrity'], license=item.get('license') or 'See license')
+    channel = pins['@xmanrui/dsh-im']
+    packages['client/dsh-im'] = dict(package=channel['name'], version=channel['version'],
+                                    source=channel['tarball'], integrity=channel['integrity'],
+                                    license=channel['license'])
+    return packages
+
+
+def validate_web(read_json, files, baseline, inventory):
+    packages = web_packages(baseline, read_json(WEB_SOURCE + 'package-lock.json'))
+    for path, record in packages.items():
+        prefix = WEB_NOTICES + path + '/'
+        record['notices'] = sorted(name for name in files if name.startswith(prefix)
+                                   and '/' not in name[len(prefix):])
+        if not record['notices']:
+            raise ValueError(f'Missing browser dependency license: {path}')
+    if list(packages.values()) != inventory.get('webPackages'):
+        raise ValueError('Web dependency notices differ from the locked runtime.')
+    assets = {name for name in files if name.startswith('web/')}
+    required = WEB_ROOT_FILES | {f'web/genui/{name}.js' for name in WEB_GENUI}
+    if not required <= assets or any(
+            path not in required and not re.fullmatch(
+                r'web/(?:fonts/[^/]+\.(?:ttf|woff2?)|chunks/[^/]+\.js)', path)
+            for path in assets):
+        raise ValueError('Missing or unexpected local browser assets.')
+    return assets | {name for item in packages.values() for name in item['notices']}
+
+
+def stage_web(staging, directory, baseline, npm_install, env):
+    build = directory / 'web-build'
+    shutil.copytree(staging / WEB_SOURCE, build)
+    subprocess.run(npm_install + ['--legacy-peer-deps'], cwd=build, env=env, check=True, timeout=180)
+    packages = web_packages(baseline, json.loads((build / 'package-lock.json').read_text('utf-8')))
+    channel = packages['client/dsh-im']
+    with urlopen(channel['source'], timeout=45) as response:
+        payload = response.read(32 * 1024 * 1024 + 1)
+    if ('sha512-' + base64.b64encode(hashlib.sha512(payload).digest()).decode()
+            != channel['integrity']):
+        raise ValueError('dsh-im browser code differs from the DSH baseline.')
+    with tarfile.open(fileobj=io.BytesIO(payload), mode='r:gz') as archive:
+        client = staging / 'web/clients'
+        client.mkdir(parents=True)
+        (client / 'dsh-im.js').write_bytes(archive.extractfile('package/lib/client.js').read())
+        for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md'):
+            target = staging / WEB_NOTICES / 'client/dsh-im' / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(archive.extractfile('package/' + name).read())
+    for path, record in packages.items():
+        target = staging / WEB_NOTICES / path
+        if path != 'client/dsh-im':
+            target.mkdir(parents=True, exist_ok=True)
+            for source in (build / path).iterdir():
+                if source.is_file() and source.name.lower().startswith(
+                        ('license', 'copying', 'notice', 'third_party_notices')):
+                    shutil.copyfile(source, target / source.name)
+        record['notices'] = sorted(p.relative_to(staging).as_posix() for p in target.iterdir())
+    subprocess.run([str(staging / 'node.exe'), 'build.mjs', str(staging / 'web')],
+                   cwd=build, env=env, check=True, timeout=120)
+    return list(packages.values())
+
+
 def validate_inventory(read_json, files):
     """Check an exact staged payload or the same files inside a verified ZIP."""
     inventory = read_json(INVENTORY)
@@ -119,7 +205,8 @@ def validate_inventory(read_json, files):
             'package': metadata['name'], 'version': metadata['version'],
             'integrity': package['integrity'], 'notices': notices,
         })
-    allowed = {*ENTRYPOINTS, 'node.exe', NODE_NOTICE, 'node_modules/.package-lock.json', *shims}
+    web_files = validate_web(read_json, files, baseline, inventory)
+    allowed = {*ENTRYPOINTS, 'node.exe', NODE_NOTICE, 'node_modules/.package-lock.json', *shims, *web_files}
     roots = tuple(entry + '/' for entry in locked)
     for name in files:
         if name not in allowed and not name.startswith(roots):
@@ -178,12 +265,14 @@ def stage(node, license_file, npm_cli, directory):
     env = {name: os.environ[name] for name in ('SystemRoot', 'WINDIR') if name in os.environ}
     env.update(TEMP=str(directory), TMP=str(directory), APPDATA=str(directory),
                LOCALAPPDATA=str(directory), USERPROFILE=str(directory))
-    subprocess.run([
+    npm_install = [
         str(staging / 'node.exe'), str(npm_cli.resolve(strict=True)), 'ci',
-        '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund',
+        '--ignore-scripts', '--no-audit', '--no-fund',
         '--userconfig', str(user_config), '--globalconfig', str(global_config),
         '--registry', 'https://registry.npmjs.org/', '--cache', str(directory / 'npm-cache'),
-    ], cwd=staging, env=env, check=True, timeout=120)
+    ]
+    subprocess.run(npm_install + ['--omit=dev'], cwd=staging, env=env, check=True, timeout=120)
+    web_inventory = stage_web(staging, directory, baseline, npm_install, env)
 
     inventory = []
     for name, locked in sorted(dependencies.items()):
@@ -209,7 +298,7 @@ def stage(node, license_file, npm_cli, directory):
             files[path.relative_to(staging).as_posix()] = sha(path)
     (staging / INVENTORY).write_text(json.dumps({
         'schema': 1, 'node': baseline['node']['version'], 'packages': inventory,
-        'files': files,
+        'files': files, 'webPackages': web_inventory,
     }, indent=2) + '\n', encoding='utf-8')
     verify(staging)
     bundle = directory / 'runtime'

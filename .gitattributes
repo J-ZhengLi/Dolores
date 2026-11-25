@@ -7,3 +7,5 @@ assets/notices/** -text
 adapters/dsh/probes/vendor/inbox.ts -text
 # Preserve the exact upstream license, including its final blank line.
 assets/notices/wasmparser-0.228.0/LICENSE-Apache-2.0_WITH_LLVM-exception whitespace=-blank-at-eof
+# Preserve the exact upstream license, including its trailing space.
+assets/notices/webview2-1.0.4370.26/LICENSE.txt whitespace=-blank-at-eol

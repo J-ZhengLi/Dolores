@@ -39,7 +39,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const SCHEMA_VERSION: i64 = 62;
+pub const SCHEMA_VERSION: i64 = 63;
 pub struct SqliteStore {
     connection: Mutex<Connection>,
 }
@@ -79,6 +79,7 @@ mod task_history;
 mod task_inputs;
 mod threads;
 mod web;
+mod web_panel;
 fn storage_error(_: impl std::fmt::Display) -> String {
     "Could not read or save local conversation data.".into()
 }
@@ -362,6 +363,9 @@ impl SqliteStore {
         if version < 62 {
             channel::migrate(&connection)?;
         }
+        if version < 63 {
+            web_panel::migrate(&connection)?;
+        }
         Ok(Self {
             connection: Mutex::new(connection),
         })
@@ -372,6 +376,35 @@ impl SqliteStore {
 }
 
 impl SessionStore for SqliteStore {
+    fn web_artifacts(
+        &self,
+        session: &str,
+        message: i64,
+    ) -> Result<Vec<dolores_core::web_panel::Artifact>, String> {
+        self.read_web_artifacts(session, message)
+    }
+    fn web_artifact_state(
+        &self,
+        source: &dolores_core::web_panel::Source,
+    ) -> Result<Option<serde_json::Value>, String> {
+        self.read_web_artifact_state(source)
+    }
+    fn save_web_artifact_state(
+        &self,
+        source: &dolores_core::web_panel::Source,
+        state: &serde_json::Value,
+    ) -> Result<(), String> {
+        self.put_web_artifact_state(source, state)
+    }
+    fn enqueue_web_action(
+        &self,
+        source: &dolores_core::web_panel::Source,
+        interaction: &str,
+        name: &str,
+        payload: &serde_json::Value,
+    ) -> Result<dolores_core::harness_task::TaskInputs, String> {
+        self.queue_web_action(source, interaction, name, payload)
+    }
     fn stage_history_import(
         &self,
         snapshot: dolores_core::history_import::Snapshot,

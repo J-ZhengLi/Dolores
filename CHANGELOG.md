@@ -8,6 +8,7 @@ published versions use SemVer and an ISO date.
 ### Added
 
 - Experimental Plugins settings can inspect and install Codex/DSH bundles, review isolated Node builds, and remove unused retained files. Enabled skills and their resources stay pinned for each active run.
+- Windows bundles with the DSH runtime can reopen saved GenUI panels and preview the pinned dsh-im status panel. GenUI actions show their data for review before sending it to the owning Dolores chat.
 
 ### Changed
 

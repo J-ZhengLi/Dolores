@@ -251,6 +251,28 @@ and model actions remain distinct from merely displaying an artifact.
 Follow [UI.md](../UI.md), including light/dark/compact layout, IME, keyboard focus,
 draft preservation and concise recovery messages.
 
+The Windows runner hosts one private WebView2 controller at a time. It maps an
+HTTPS virtual host to the verified local runtime assets and checks the source
+page on each message. Navigation, new windows, external resources, permission
+prompts and downloads are blocked at the browser boundary. Closing the panel
+releases the controller and revokes the native binding. [WebView2 security guidance](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/security)
+
+The published GenUI 0.15.0 embed renders closed `dsh-ui` fences from saved assistant
+replies. SQLite schema 63 stores supported interaction state against the owning
+message, fence index and content digest. The original reply retains its exact
+specification and resource references. Secret fields are excluded from the
+saved state. An explicit native confirmation submits a declared action through
+the bounded native queue. A repeated interaction ID resolves to the existing queue
+record. Installation and thread-policy changes invalidate the corresponding
+panel binding.
+
+The shared client runtime exposes a `settings.section` slot, locale and
+read-only RPC. The unchanged dsh-im 5.7.0 settings entry consumes this slot
+through the staged client bundle. The host projects only the owning installation's
+Feishu/Lark status. Native settings own connector changes. Other client services
+return unavailable, and GenUI business actions use native turns subject to the
+normal tool policy.
+
 ## Gates and coverage
 
 No additional broad research is needed before HC00. Its executable probes must

@@ -18,6 +18,7 @@ import 'chat.dart';
 import 'history_search.dart';
 import 'composer_controller.dart';
 import 'reply_content.dart';
+import 'saved_web_artifact.dart';
 import 'message_frame.dart';
 import 'rich_composer.dart';
 import 'composer_commands.dart';
@@ -597,6 +598,13 @@ class _ChatPageState extends State<ChatPage> {
             ),
             AgentTimeline(records: inheritedTools, bridge: chat.bridge),
           ],
+          if (!user && !streaming && messageId != null && branchSource != null)
+            SavedWebArtifacts(
+              chat: chat,
+              session: branchSource,
+              message: messageId,
+              text: text,
+            ),
           if (!user)
             TaskTranscript(
               key: ValueKey(

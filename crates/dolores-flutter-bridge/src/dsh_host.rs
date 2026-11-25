@@ -179,6 +179,7 @@ impl Engine {
     pub(super) fn call_with_dsh(self: &Arc<Self>, command: Command) -> Result<Value, String> {
         match command {
             Command::ChannelSettings { request } => self.channel_settings(request),
+            Command::WebPanel { session, request } => self.web_panel_call(&session, request),
             Command::PluginBundles {
                 session,
                 scope,

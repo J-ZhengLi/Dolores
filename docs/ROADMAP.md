@@ -14,7 +14,8 @@ declared gates. [HC02](plans/harness-compatibility/hc02.md) plugin bundles and
 and fixture gates. [HC04](plans/harness-compatibility/hc04.md) history import and
 native continuation pass the declared fixture and Windows reopen gates.
 [HC05](plans/harness-compatibility/hc05.md) passes the Windows text-only channel
-fixture gates. [HC06](plans/harness-compatibility/hc06.md) is next in the batch order.
+fixture gates. [HC06](plans/harness-compatibility/hc06.md) passes the declared
+Windows GenUI and read-only dsh-im panel gates.
 The [target contracts](design/harness-compatibility.md)
 preserve Dolores's conversation, memory and companionship ownership while aiming
 for reusable Codex/DSH plugin APIs and history migration.

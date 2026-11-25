@@ -69,6 +69,14 @@ class PackageTests(unittest.TestCase):
                     'name':name,'source':'https://example.invalid','category':'DSH runtime',
                     'notices':[{'file':path,'sha256':runtime[packaging.DSH_PREFIX+path]}],
                 })
+            dsh = json.loads((bundle/packaging.DSH_PREFIX/packaging.dsh.INVENTORY).read_text('utf-8'))
+            for item in dsh['webPackages']:
+                inventory['components'].append({
+                    'name': item['package'], 'version': item['version'],
+                    'source': item['source'], 'category': 'DSH web client',
+                    'notices': [{'file': path, 'sha256': runtime[packaging.DSH_PREFIX+path]}
+                                for path in item['notices']],
+                })
         (result/'DEPENDENCIES.json').write_text(json.dumps(inventory),encoding='utf-8')
         (result/'THIRD-PARTY-NOTICES.txt').write_bytes(text)
         return result
@@ -80,6 +88,9 @@ class PackageTests(unittest.TestCase):
         entry='node_modules/'+name
         dependency={'name':name,'version':'1.0.0','integrity':'sha512-fixture',
                     'resolved':'https://registry.npmjs.org/fixture/-/fixture-1.0.0.tgz'}
+        genui = dict(dependency, name='@changfenhuang/dsh-genui')
+        im = dict(dependency, name='@xmanrui/dsh-im', tarball=dependency['resolved'], license='MIT')
+        web_lock = {'packages': {'': {}, 'node_modules/' + genui['name']: genui}}
         files={
             'node.exe':(bundle/'dolores_flutter.exe').read_bytes(),
             packaging.dsh.NODE_NOTICE:b'public synthetic Node notice',
@@ -88,11 +99,20 @@ class PackageTests(unittest.TestCase):
             entry+'/dist/index.js':b'',
         }
         baseline={'node':{'version':'fixture','sha256':hashlib.sha256(files['node.exe']).hexdigest()},
-                  'corePackages':[dependency]}
+                  'corePackages':[dependency], 'pluginCandidates':[genui, im]}
+        packages = packaging.dsh.web_packages(baseline, web_lock)
+        for path, package in packages.items():
+            notice = packaging.dsh.WEB_NOTICES + path + '/LICENSE'
+            files[notice] = b'public synthetic web notice'
+            package['notices'] = [notice]
+        for path in packaging.dsh.WEB_ROOT_FILES | {
+                f'web/genui/{name}.js' for name in packaging.dsh.WEB_GENUI}:
+            files[path] = b'public synthetic web asset'
         for path in packaging.dsh.ENTRYPOINTS:
             data=b'public synthetic DSH source'
             if path=='baseline.json': data=json.dumps(baseline).encode()
             if path=='package-lock.json': data=json.dumps({'packages':{'':{},entry:dependency}}).encode()
+            if path==packaging.dsh.WEB_SOURCE+'package-lock.json': data=json.dumps(web_lock).encode()
             original=source/path
             original.parent.mkdir(parents=True,exist_ok=True)
             original.write_bytes(data)
@@ -105,6 +125,7 @@ class PackageTests(unittest.TestCase):
         (runtime/packaging.dsh.INVENTORY).write_text(json.dumps({
             'schema':1,'node':'fixture','files':checksum,
             'packages':[{'package':name,'version':'1.0.0','integrity':'sha512-fixture','notices':[entry+'/LICENSE']}],
+            'webPackages':list(packages.values()),
         }),encoding='utf-8')
         return patch.multiple(packaging.dsh,SOURCE=source,NODE_LICENSE=checksum[packaging.dsh.NODE_NOTICE])
 
@@ -122,6 +143,7 @@ class PackageTests(unittest.TestCase):
                 empty,=packaging.DSH_EMPTY_FILES
                 self.assertEqual(manifest['files'][empty]['bytes'],0)
                 self.assertTrue((staged/empty).is_file())
+                self.assertTrue((staged/packaging.DSH_PREFIX/'web/panel.js').is_file())
 
                 # Rewrite the outer manifest so the nested inventory has to catch these changes.
                 for label,replacement in (('missing',None),('changed',b'changed')):

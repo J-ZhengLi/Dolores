@@ -373,6 +373,9 @@ impl Engine {
                         #[cfg(windows)]
                         {
                             value["services"] = self.dsh_service_status(&plugin.id);
+                            value["webPanel"] = json!(
+                                self.dsh_runtime.is_some() && crate::web_panel::has_slot(plugin)
+                            );
                         }
                         value
                     })

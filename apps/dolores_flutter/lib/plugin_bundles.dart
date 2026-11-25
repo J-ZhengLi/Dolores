@@ -9,6 +9,7 @@ import 'bridge.dart';
 import 'channel_connector.dart';
 import 'inspector.dart';
 import 'form_field_layout.dart';
+import 'web_panel.dart';
 
 class PluginBundles extends StatefulWidget {
   final ChatBridge bridge;
@@ -632,6 +633,26 @@ class _PluginBundlesState extends State<PluginBundles> {
                   ? null
                   : () => act(() => changeServices(!runningServices)),
               child: Text(runningServices ? 'Stop services' : 'Start services'),
+            ),
+          if (selected!['webPanel'] == true && widget.session.isNotEmpty)
+            OutlinedButton(
+              onPressed: busy
+                  ? null
+                  : () => act(
+                      () => showBoundWebPanel(
+                        context,
+                        bridge: widget.bridge,
+                        session: widget.session,
+                        title:
+                            '${installation!['namespace']} ${manifest['version']}',
+                        request: {
+                          'action': 'openSlot',
+                          'installation': installation!['id'],
+                          'revision': installation!['revision'],
+                        },
+                      ),
+                    ),
+              child: const Text('Open plugin panel'),
             ),
           TextButton(
             onPressed: busy

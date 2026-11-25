@@ -715,6 +715,23 @@ An already running listener stays active when Dolores minimizes to the tray.
 **Stop services** stops that listener. **Quit** closes the owned worker.
 Starting Dolores again leaves listeners stopped until you choose **Start services**.
 
+## GenUI and plugin panels
+
+On Windows, **Open GenUI** appears on saved replies that contain a `dsh-ui`
+fence. The bundled GenUI 0.15.0 renderer can open an artifact from a complete block.
+Supported form state is saved with the reply, so you can continue after closing
+the panel or working offline. **Show source** opens the original specification.
+The reply remains readable if an artifact or its renderer fails to load.
+
+An artifact button can propose an action. Review its data and select **Send to chat**
+to queue the action in the chat that contains the reply. The composer keeps your draft, and
+the chat's existing access policy and Stop control apply to the resulting turn.
+Channel conversations can display artifacts and local interactions.
+
+The reviewed global `dsh-im` 5.7.0 installation also has an **Open plugin panel**
+button for read-only Feishu and Lark status. Use the native connector settings
+to make changes. Both panel types require the Microsoft Edge WebView2 Runtime.
+
 ## Data and portable previews
 
 Windows portable previews require the [Microsoft Visual C++ x64 runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170). Extract all files together and open `dolores_flutter.exe`; moving the EXE alone breaks the app. The ZIP does not include a model or install system dependencies. A checksum detects corruption; an unsigned local preview is not an authenticated public release.

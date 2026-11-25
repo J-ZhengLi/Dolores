@@ -6,6 +6,12 @@ packaging commands are experimental and excluded from tag releases until native
 qualification. Build results do not establish model reliability or clean-machine
 acceptance. See [installer contract](design/installers.md).
 
+The Windows build pins the Microsoft WebView2 SDK and statically links its loader.
+The standard DSH staging command builds the local GenUI and plugin panel assets
+from the browser lockfile. Release verification checks those assets and their
+dependency notices as part of the DSH runtime inventory. Plugin panels use the
+system's Microsoft Edge WebView2 Runtime.
+
 ## Record changes
 
 Add a short user-visible bullet under **Unreleased** in [CHANGELOG.md](../CHANGELOG.md)
