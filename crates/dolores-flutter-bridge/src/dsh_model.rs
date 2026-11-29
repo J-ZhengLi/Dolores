@@ -491,3 +491,69 @@ impl Job {
         json!({"deltas":deltas,"calls":calls.unwrap_or_else(|| json!([])),"outcome":outcome})
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dolores_core::ToolCall;
+
+    fn tool_call(id: &str, name: &str, arguments: &str) -> ToolCall {
+        ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: arguments.into(),
+        }
+    }
+
+    fn turn(call: ToolCall) -> AgentTurn {
+        AgentTurn {
+            output_limit: false,
+            content: String::new(),
+            calls: vec![call],
+            usage: None,
+        }
+    }
+
+    fn tools() -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: "lookup".into(),
+            description: "lookup".into(),
+            parameters: serde_json::json!({"type":"object"}),
+        }]
+    }
+
+    #[test]
+    fn native_tool_proposals_require_registered_names_and_lossless_arguments() {
+        assert!(validate_turn(&turn(tool_call("call-1", "lookup", "{}")), &tools()).is_ok());
+        assert!(
+            validate_turn(&turn(tool_call("call-1", "other", "{}")), &tools())
+                .unwrap_err()
+                .contains("unavailable")
+        );
+        assert!(
+            validate_turn(&turn(tool_call("call-1", "lookup", "{")), &tools())
+                .unwrap_err()
+                .contains("malformed")
+        );
+    }
+
+    #[test]
+    fn native_tool_proposals_reject_duplicate_ids_and_excess_calls() {
+        let mut duplicate = turn(tool_call("call-1", "lookup", "{}"));
+        duplicate.calls.push(tool_call("call-1", "lookup", "{}"));
+        assert!(validate_turn(&duplicate, &tools())
+            .unwrap_err()
+            .contains("reused"));
+        let too_many = AgentTurn {
+            output_limit: false,
+            content: String::new(),
+            calls: (0..=dolores_core::MAX_TOOL_CALLS)
+                .map(|index| tool_call(&format!("call-{index}"), "lookup", "{}"))
+                .collect(),
+            usage: None,
+        };
+        assert!(validate_turn(&too_many, &tools())
+            .unwrap_err()
+            .contains("too many"));
+    }
+}
