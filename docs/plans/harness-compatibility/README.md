@@ -9,8 +9,8 @@ invariants. [Research](../../research/2026-10-29-harness-history-plugin-compatib
 owns upstream evidence. The named plugins are representative tests for reusable
 API families; support must not become an allowlist of plugin-specific ports.
 
-See the [continuation guide](continuation.md) for the earlier HC02 checkpoint and
-instructions for recreating public fixtures. The table below owns current status.
+See the [continuation guide](continuation.md) for the paused HC07 checkpoint and
+Windows transfer instructions. The table below owns current status.
 
 | Batch | Outcome | Dependencies | Status | Commit |
 | --- | --- | --- | --- | --- |
@@ -20,8 +20,8 @@ instructions for recreating public fixtures. The table below owns current status
 | [HC03](hc03.md) | DSH host, native AgentFactory and core service APIs | HC01, HC02 | Complete for the declared Windows runtime and fixture matrix | `e589f1d` |
 | [HC04](hc04.md) | Source-preserving history import and native continuation | HC01 | Complete for the declared readers and Windows fixture journey | `eb4244a` |
 | [HC05](hc05.md) | IM delivery, shared learning and native companionship | HC03 | Complete for the Windows text-only fixture matrix | `799ddca` |
-| [HC06](hc06.md) | Generic web plugin surfaces and GenUI | HC03 | Complete for the declared Windows and fixture matrix | — |
-| [HC07](hc07.md) | Advanced workflows and broader unchanged-plugin coverage | HC03, HC05, HC06 | Planned | — |
+| [HC06](hc06.md) | Generic web plugin surfaces and GenUI | HC03 | Complete for the declared Windows and fixture matrix | `6d51a7e` |
+| [HC07](hc07.md) | Advanced workflows and broader unchanged-plugin coverage | HC03, HC05, HC06 | Paused during implementation | — |
 | [HC08](hc08.md) | Integrated Windows qualification and release support matrix | HC01–HC07 | Planned | — |
 
 Default execution order is HC00–HC08. HC02 can proceed after HC00 independently

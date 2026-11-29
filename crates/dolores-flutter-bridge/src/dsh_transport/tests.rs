@@ -1406,8 +1406,22 @@ export async function apply(ctx, { marker }) {
   let steps = 0;
   const handle = await ctx.agents.create({ setup(agentCtx) {
     agentCtx.systemPrompt.variable('fixture_value', () => 'local');
+    agentCtx.on('agent/pre-step', async ({ messages, agent, step, modelSelection }, next) => {
+      if (agent.ctx !== agentCtx || modelSelection.provider !== 'dolores' || step !== 1) {
+        throw new Error('Wrong pre-step owner or position.');
+      }
+      const decision = await next();
+      if (messages[0]?.id === 'rewrite-input') return { ...decision, messages: [] };
+      if (decision.messages[0]?.content[0]?.text !== 'Keep this dependency-owned turn open.') {
+        throw new Error('Missing admitted pre-step input.');
+      }
+      return { ...decision, messages: [...decision.messages, {
+        id: randomUUID(), role: 'user', source: { kind: 'fixture-clock' },
+        content: [{ type: 'text', text: 'Scoped observation from pre-step.' }],
+      }] };
+    });
     agentCtx.on('system-prompt/assemble', async (_assembly, { signal }, next) => {
-      if (++steps === 3) {
+      if (++steps === 4) {
         appendFileSync(marker, 'second prompt pending\n');
         await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
         appendFileSync(marker, 'second prompt canceled\n');
@@ -1429,6 +1443,9 @@ export async function apply(ctx, { marker }) {
   await handle.agent.whenIdle();
   unlisten();
   removeInvalid();
+  handle.agent.followup({ id: 'rewrite-input', role: 'user', source: { kind: 'user' },
+    content: [{ type: 'text', text: 'This original input cannot be removed.' }] });
+  await handle.agent.whenIdle();
   handle.agent.followup({ id: randomUUID(), role: 'user', source: { kind: 'user' },
     content: [{ type: 'text', text: 'Keep this dependency-owned turn open.' }] });
 }
@@ -1446,6 +1463,7 @@ export function apply(ctx, { marker }) {
   appendFileSync(marker, 'unrelated ' + process.pid + '\n');
   ctx.on('session/event', () => appendFileSync(marker, 'unexpected session event\n'));
   ctx.on('system-prompt/assemble', () => { throw new Error('Prompt assembly leaked to another mount.'); });
+  ctx.on('agent/pre-step', () => { throw new Error('Pre-step leaked to another mount.'); });
   ctx.effect(() => {
     if (ctx.agents.list().length) appendFileSync(marker, 'unexpected agent\n');
   });
@@ -1541,7 +1559,8 @@ export function apply(ctx, { marker }) {
         assert!(system.contains("Scoped value local.\n\nLast fixture section."));
         assert!(contexts[0].iter().any(|message| {
             message.role == "user"
-                && message.content.contains("Runtime observation 4")
+                && message.content.contains("Runtime observation")
+                && message.content.contains("Scoped observation from pre-step.")
                 && message
                     .content
                     .ends_with("Keep this dependency-owned turn open.")
@@ -1556,11 +1575,20 @@ export function apply(ctx, { marker }) {
         .as_str()
         .unwrap()
         .contains("DSH prompt preparation failed"));
+    let rewrite = store
+        .conversation_receipt("plugin:fixture-consumer:selected", "rewrite-input")
+        .unwrap()
+        .unwrap();
+    assert_eq!(rewrite.state, dolores_core::conversation::InputState::Failed);
+    assert!(rewrite.outcome.unwrap()["error"]
+        .as_str()
+        .unwrap()
+        .contains("must preserve the admitted input"));
     let runs = store.runs("selected").unwrap();
-    assert_eq!(runs.len(), 2);
+    assert_eq!(runs.len(), 3);
     let running = runs
         .iter()
-        .find(|run| run.id != failed.lease.execution.run)
+        .find(|run| run.id != failed.lease.execution.run && run.id != rewrite.lease.execution.run)
         .unwrap();
     let events = store.run_events("selected", &running.id).unwrap();
     let prompt = events
@@ -1570,6 +1598,10 @@ export function apply(ctx, { marker }) {
     assert_eq!(prompt.data["installation"], "fixture-consumer");
     assert_eq!(prompt.data["number"], 1);
     assert_eq!(prompt.data["sections"][0]["name"], "first");
+    assert!(prompt.data["contexts"].as_array().unwrap().iter().any(|context| {
+        context["name"] == "agent/pre-step/fixture-clock"
+            && context["digest"].as_str().unwrap().starts_with("sha256:")
+    }));
     call(
         "selected",
         Request::Activate {

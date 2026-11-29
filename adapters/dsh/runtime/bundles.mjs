@@ -19,7 +19,7 @@ const installationServices = new Set([
   'connection', 'credentials', 'typertGateway', 'sessionController', 'workspaceController',
 ]);
 const unsupportedAgentHooks = new Set([
-  'agent/pre-step', 'agent/request', 'agent/request-error',
+  'agent/request', 'agent/request-error',
   'agent/assistant-stream', 'agent/turn-stopping',
 ]);
 const own = (root, path) => {

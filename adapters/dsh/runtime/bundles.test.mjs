@@ -316,25 +316,25 @@ test('rolls back earlier Cordis effects when another row cannot start', async t 
   assert.equal((await service.mount({ ...plan, rows: plan.rows.slice(0, 1) }, signal())).status, 'mounted');
 });
 
-test('refuses a pre-step hook both during mount and after activation', async t => {
+test('refuses an unsupported request hook both during mount and after activation', async t => {
   const { root, service, plan } = setup(t, {
     files: {
       'index.js': `export function apply(ctx) {
-        ctx.on('try-hook', () => ctx.on('agent/pre-step', () => {}));
+        ctx.on('try-hook', () => ctx.on('agent/request', () => {}));
         ctx.effect(() => () => ctx.emit('first-disposed'));
       }`,
-      'another.js': `export function apply(ctx) { ctx.on('agent/pre-step', () => {}); }`,
+      'another.js': `export function apply(ctx) { ctx.on('agent/request', () => {}); }`,
     },
   });
   let disposed = false;
   root.on('first-disposed', () => { disposed = true; });
   const refused = await service.mount(plan, signal());
   assert.deepEqual(refused, {
-    status: 'blocked', reason: 'Native Dolores does not yet provide DSH hook agent/pre-step.',
+    status: 'blocked', reason: 'Native Dolores does not yet provide DSH hook agent/request.',
   });
   assert.equal(disposed, true);
   assert.equal((await service.mount({ ...plan, rows: plan.rows.slice(0, 1) }, signal())).status, 'mounted');
-  assert.throws(() => root.emit('try-hook'), /does not yet provide DSH hook agent\/pre-step/);
+  assert.throws(() => root.emit('try-hook'), /does not yet provide DSH hook agent\/request/);
 });
 
 test('ordered rows can inject a service provided by an earlier row', async t => {

@@ -4,6 +4,7 @@ import { pluginRecordOf } from '@deepseek-ai/dsh-session';
 import { createScope } from '@deepseek-ai/dsh-scope';
 import { renderContextSections, renderPrompt } from '@deepseek-ai/dsh-system-prompt';
 import { setTimeout as wait } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { LIMITS } from '../contracts.mjs';
 import { ReactLoopInbox, inboxProjectionDefinition } from './vendor/inbox.mjs';
 import { invokeTool, toolStep } from './tools.mjs';
@@ -56,6 +57,34 @@ function inputText(message) {
     throw new Error('Choose nonempty native input within 16 KiB.');
   }
   return text;
+}
+
+async function preStepContexts(dispatch, offered, step, turn, modelSelection, signal) {
+  const messages = structuredClone(offered);
+  const decision = await dispatch.waterfall('agent/pre-step', {
+    messages, step, turn, modelSelection, signal,
+  }, () => Promise.resolve({ kind: 'enter', messages }));
+  signal.throwIfAborted();
+  if (decision?.kind === 'reject') throw new Error('A DSH pre-step hook rejected the native request.');
+  if (decision?.kind !== 'enter' || !Array.isArray(decision.messages)
+      || decision.startsRequestSeries !== undefined) {
+    throw new Error('The DSH pre-step decision requires an unsupported request transformation.');
+  }
+  if (decision.messages.length > offered.length + 16
+      || !isDeepStrictEqual(decision.messages.slice(0, offered.length), offered)) {
+    throw new Error('DSH pre-step hooks must preserve the admitted input and may add at most 16 context messages.');
+  }
+  const ids = new Set(offered.map(message => message.id));
+  return decision.messages.slice(offered.length).map(message => {
+    const kind = message?.source?.kind;
+    if (typeof kind !== 'string' || !/^[a-zA-Z0-9_.:/-]{1,96}$/.test(kind)
+        || kind === 'user' || ids.has(message?.id)) {
+      throw new Error('DSH pre-step context requires a distinct message identity and a plugin context source.');
+    }
+    const text = inputText(message);
+    ids.add(message.id);
+    return { name: 'agent/pre-step/' + kind, text };
+  });
 }
 
 function appendTurnEnd(emit, turn, run, result, cause) {
@@ -297,6 +326,9 @@ export async function installNativeFactory(root, native, pipeline) {
     };
 
     const assemble = (request, signal) => inTurn(request, signal, async (current, check) => {
+      if (!Number.isSafeInteger(request.number) || request.number < 1) {
+        throw new Error('Invalid native DSH step number.');
+      }
       current.step?.dispose();
       current.step = undefined;
       const service = root.get('systemPrompt');
@@ -306,7 +338,7 @@ export async function installNativeFactory(root, native, pipeline) {
       try {
         check();
         const step = toolStep(registry, toolSet, agent);
-        const context = { scope: agent, signal, toolSet };
+        const context = { agent, scope: agent, signal, toolSet };
         const assembly = await service.assemble(context);
         check();
         if (JSON.stringify(assembly.tools) !== JSON.stringify([...step.schemas].sort(
@@ -318,6 +350,8 @@ export async function installNativeFactory(root, native, pipeline) {
           text: renderPrompt({ ...refreshed, sections: [section] }),
         })).filter(section => section.text.length > 0);
         const contexts = renderContextSections(refreshed);
+        contexts.push(...await preStepContexts(dispatch, request.number === 1 ? current.offered : [],
+          request.number, turn, modelSelection, signal));
         const entries = [...sections, ...contexts];
         if (entries.length > 64 || entries.some(entry => typeof entry.name !== 'string'
             || !entry.name.trim() || Buffer.byteLength(entry.name) > 128)
@@ -435,6 +469,7 @@ export async function installNativeFactory(root, native, pipeline) {
         const primary = followup ? inputs.at(-1) : inputs[0];
         const current = {
           message: primary.message, steering: new Map(), settled: new Set(),
+          offered: claimed.map(({ message }) => structuredClone(message)),
           admitted: Promise.withResolvers(),
         };
         input = current;

@@ -190,7 +190,7 @@ impl StepPrompt for NativePrompt<'_> {
     ) -> Result<PromptContribution, String> {
         let binding = self.binding()?;
         let response = self.call(
-            "host.prompt", json!({"model":binding.model}), Duration::from_secs(5), cancel,
+            "host.prompt", json!({"model":binding.model,"number":number}), Duration::from_secs(5), cancel,
         ).await.map_err(|error| format!("DSH prompt preparation failed. {error} Review the installation's sections, variables, context and tool providers."))?;
         let lease = self
             .0
