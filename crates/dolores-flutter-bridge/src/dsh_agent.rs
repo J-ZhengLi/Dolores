@@ -51,7 +51,7 @@ struct Storage {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ScopedRun {
+pub(super) struct ScopedRun {
     id: String,
     message: String,
 }
@@ -293,6 +293,8 @@ impl<'a> Port<'a> {
             text,
             created_at,
             messages,
+            context_times,
+            requests,
         } in records
         {
             let mut item = json!({
@@ -301,6 +303,12 @@ impl<'a> Port<'a> {
             });
             if !messages.is_empty() {
                 item["messages"] = json!(messages);
+            }
+            if !context_times.is_empty() {
+                item["messageTimes"] = json!(context_times);
+            }
+            if !requests.is_empty() {
+                item["requests"] = json!(requests);
             }
             bytes += item.to_string().len() + 1;
             if bytes > HISTORY_BYTES {
@@ -753,7 +761,10 @@ impl<'a> Port<'a> {
             return Err("DSH model request was canceled.".into());
         }
         match args.request {
-            Operation::Describe => dsh_model::describe(self.engine, &self.session),
+            Operation::Describe => {
+                let parent = args.run.map(|run| self.model_parent(run)).transpose()?;
+                dsh_model::describe(self.engine, &self.session, parent.as_deref())
+            }
             Operation::Poll { id } => {
                 let current = job
                     .as_mut()
@@ -766,38 +777,79 @@ impl<'a> Port<'a> {
                 model,
                 max_tokens,
                 messages,
+                tools,
                 purpose,
             } => {
                 if job.is_some() {
                     return Err("Finish or stop the current DSH model request first.".into());
                 }
-                let permissions = self
-                    .engine
-                    .store
-                    .scoped_settings(dolores_core::SettingsScope::Thread, &self.session)?;
+                let parent = args.run.map(|run| self.model_parent(run)).transpose()?;
+                let (guard, cancel) = if let Some(parent) = &parent {
+                    let binding = parent
+                        .dsh_prompt
+                        .get()
+                        .ok_or("The DSH parent route is unavailable.")?;
+                    (binding.guard.clone(), binding.children.child_token())
+                } else {
+                    let permissions = self
+                        .engine
+                        .store
+                        .scoped_settings(dolores_core::SettingsScope::Thread, &self.session)?;
+                    (
+                        std::sync::Arc::new(crate::permissions::PermissionGuard {
+                            store: self.engine.store.clone(),
+                            session: self.session.clone(),
+                            revision: permissions.revision,
+                            policy: permissions.patch.permissions.unwrap_or_default(),
+                            installation: Some((self.installation.clone(), self.revision)),
+                            dependencies: self.dependencies.clone(),
+                        }),
+                        self.lifetime.child_token(),
+                    )
+                };
                 *job = Some(dsh_model::start(
                     self.engine,
-                    crate::permissions::PermissionGuard {
-                        store: self.engine.store.clone(),
-                        session: self.session.clone(),
-                        revision: permissions.revision,
-                        policy: permissions.patch.permissions.unwrap_or_default(),
-                        installation: Some((self.installation.clone(), self.revision)),
-                        dependencies: self.dependencies.clone(),
-                    },
-                    self.lifetime.child_token(),
+                    guard,
+                    cancel,
                     dsh_model::Start {
                         id,
                         model,
                         max_tokens,
                         messages,
+                        tools,
                         purpose,
                     },
+                    parent,
                 )?);
                 Ok(Value::Null)
             }
             Operation::Stop { .. } => unreachable!(),
         }
+    }
+
+    fn model_parent(
+        &self,
+        run: ScopedRun,
+    ) -> Result<std::sync::Arc<crate::run_journal::RunLog>, String> {
+        let lease = self
+            .scoped_lease(Some(run))?
+            .ok_or("The DSH model parent is unavailable.")?;
+        self.engine.store.check_conversation(&lease)?;
+        let active = self
+            .engine
+            .active
+            .lock()
+            .map_err(|_| "Native run state unavailable.")?;
+        let id = active
+            .client_id(&self.session)
+            .ok_or("The DSH model parent has ended.")?;
+        if active.steering_run(&self.session) != Some(lease.execution.run.as_str()) {
+            return Err("The DSH model parent is no longer usable.".into());
+        }
+        active
+            .dsh_run(id)
+            .cloned()
+            .ok_or_else(|| "The native DSH model parent is unavailable.".into())
     }
 }
 

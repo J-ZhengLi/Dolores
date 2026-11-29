@@ -1348,6 +1348,29 @@ fn desktop_composes_reviewed_dependencies_and_revokes_dependents_without_stoppin
     store
         .save_draft("selected", "Keep the selected chat draft.")
         .unwrap();
+    store.set_auto_compact("selected", true).unwrap();
+    provider.protocol_pressure.store(85, SeqCst);
+    let child_settings = dolores_core::RequestSettings {
+        max_output_tokens: Some(48),
+        timeout_seconds: 60,
+        ..Default::default()
+    };
+    store.save_request_settings(&child_settings).unwrap();
+    *provider.settings.lock().unwrap() = child_settings;
+    let scope = dolores_core::SettingsScope::Thread;
+    let mut saved_settings = store.scoped_settings(scope, "selected").unwrap();
+    saved_settings.patch.task = Some(dolores_core::TaskBudget {
+        model_calls: Some(6),
+        ..Default::default()
+    });
+    store
+        .save_scoped_settings(
+            scope,
+            "selected",
+            saved_settings.revision,
+            &saved_settings.patch,
+        )
+        .unwrap();
     let cache = Cache::open(profile.path()).unwrap();
     let marker = profile.path().join("dependency-effects.txt");
     let install = |name: &str, dependency: Option<&str>, code: &str| {
@@ -1390,10 +1413,11 @@ export function apply(ctx, { marker }) {
         "fixture-consumer",
         Some("fixture-provider"),
         r#"
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as wait } from 'node:timers/promises';
 import { label } from 'fixture-provider';
-export const inject = ['agents', 'fixtureService', 'systemPrompt'];
+export const inject = ['agents', 'fixtureService', 'systemPrompt', 'llm'];
 export async function apply(ctx, { marker }) {
   if (label !== 'library' || ctx.fixtureService !== 42) throw new Error('Wrong dependency.');
   appendFileSync(marker, 'consumer ' + process.pid + '\n');
@@ -1403,31 +1427,118 @@ export async function apply(ctx, { marker }) {
   ctx.systemPrompt.variable('fixture_value', () => 'global');
   let refreshes = 0;
   ctx.systemPrompt.context({ name: 'dynamic', order: 0, text: () => 'Runtime observation ' + ++refreshes });
-  let steps = 0;
+  let assembled = false;
   const handle = await ctx.agents.create({ setup(agentCtx) {
+    async function summarize(model, signal) {
+      const events = [];
+      for await (const event of ctx.llm.stream({ provider: 'dolores', model, signal,
+        purpose: 'compaction', maxTokens: 48,
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'Fixture checkpoint' }] }],
+      })) events.push(event);
+      return events;
+    }
+    async function queueSteering(agent, signal, id, parts) {
+      const claimed = Promise.withResolvers();
+      const unlisten = agentCtx.on('agent/inbox/claimed', ({ message }) => {
+        if (message.id === id) claimed.resolve();
+      });
+      signal.addEventListener('abort', claimed.resolve, { once: true });
+      try {
+        agent.steer({ id, role: 'user', source: { kind: 'user' },
+          content: parts.map(text => ({ type: 'text', text })) });
+        await claimed.promise;
+        signal.throwIfAborted();
+      } finally {
+        signal.removeEventListener('abort', claimed.resolve);
+        unlisten();
+      }
+    }
     agentCtx.systemPrompt.variable('fixture_value', () => 'local');
-    agentCtx.on('agent/pre-step', async ({ messages, agent, step, modelSelection }, next) => {
-      if (agent.ctx !== agentCtx || modelSelection.provider !== 'dolores' || step !== 1) {
+    agentCtx.on('agent/compaction-policy', ({ agent, trigger, capacity, protocolPressure, signal }) => {
+      signal.throwIfAborted();
+      if (agent.ctx !== agentCtx || trigger !== 'pressure' || !capacity.recoveryAvailable
+          || protocolPressure !== 85 || !Object.isFrozen(capacity)) {
+        throw new Error('Wrong native compaction proposal.');
+      }
+      return 'defer';
+    });
+    agentCtx.on('system-prompt/assemble', async (_assembly, _context, next) => {
+      const assembly = await next();
+      assembled = true;
+      return assembly;
+    });
+    agentCtx.on('agent/pre-step', async ({ messages, agent, step, modelSelection, signal }, next) => {
+      if (agent.ctx !== agentCtx || modelSelection.provider !== 'dolores' || !assembled) {
         throw new Error('Wrong pre-step owner or position.');
       }
+      assembled = false;
       const decision = await next();
+      const snapshot = decision.messages.find(message => message.source.kind === 'runtime-context');
+      if (snapshot?.source.form !== 'snapshot' || snapshot.source.sections[0]?.name !== 'dynamic') {
+        throw new Error('The default pre-step decision did not expose runtime context.');
+      }
+      if (step === 3) {
+        if (messages.length !== 1 || messages[0].id !== 'cancel-steering') {
+          throw new Error('Pre-step repeated a prior claim or missed new steering.');
+        }
+        const history = agent.session.snapshotEvents().filter(event => event.type === 'user/message');
+        if (history.filter(event => event.data.source.kind === 'runtime-context').length !== 2
+            || history.filter(event => event.data.source.kind === 'fixture-clock').length !== 1
+            || history.filter(event => event.data.id === 'active-steering').length !== 1) {
+          throw new Error('Previously admitted context or steering did not project exactly once.');
+        }
+        const headers = agent.session.snapshotEvents().filter(event => event.type === 'request/header');
+        if (headers.map(event => event.data.reason).join(',') !== 'initial,series'
+            || agent.session.requestContext()?.provider !== 'dolores'
+            || agent.session.requestHeader()?.config.model !== 'fixture') {
+          appendFileSync(marker, 'route mismatch ' + JSON.stringify({
+            reasons: headers.map(event => event.data.reason), context: agent.session.requestContext(),
+          }) + '\n');
+          throw new Error('Native request series or model route was not projected.');
+        }
+        const canceled = () => appendFileSync(marker, 'third pre-step canceled\n');
+        signal.addEventListener('abort', canceled, { once: true });
+        try {
+          appendFileSync(marker, 'third pre-step pending\n');
+          while (!existsSync(marker + '.hold')) await wait(5, undefined, { signal });
+          await summarize(modelSelection.model, signal);
+          signal.throwIfAborted();
+          throw new Error('The held auxiliary request should be canceled.');
+        } finally {
+          signal.removeEventListener('abort', canceled);
+        }
+      }
+      if (step === 2) {
+        if (messages.length !== 1 || messages[0].id !== 'active-steering'
+            || messages[0].source.kind !== 'user'
+            || messages[0].content.map(part => part.text).join('\n') !== 'Keep this instruction.\nSecond part.'
+            || decision.messages[0]?.id !== 'active-steering') {
+          throw new Error('Pre-step did not offer the claimed next-step input.');
+        }
+        await queueSteering(agent, signal, 'cancel-steering', ['Preserve this queued input on Stop.']);
+        return { ...decision, startsRequestSeries: true };
+      }
+      if (step !== 1) throw new Error('Wrong pre-step number or offered input.');
       if (messages[0]?.id === 'rewrite-input') return { ...decision, messages: [] };
+      if (messages[0]?.id === 'reject-step') return { kind: 'reject' };
+      if (messages[0]?.id === 'oversized-context') return { ...decision, messages: [...decision.messages, {
+        id: randomUUID(), role: 'user', source: { kind: 'fixture-clock' },
+        content: [{ type: 'text', text: 'x'.repeat(16 * 1024) }],
+      }] };
       if (decision.messages[0]?.content[0]?.text !== 'Keep this dependency-owned turn open.') {
         throw new Error('Missing admitted pre-step input.');
       }
+      const auxiliary = await summarize(modelSelection.model, signal);
+      if (auxiliary.at(-1).reason?.kind !== 'stop'
+          || auxiliary.filter(event => event.type === 'text-delta').map(event => event.text).join('') !== 'Native Dolores reply') {
+        appendFileSync(marker, 'auxiliary failed ' + JSON.stringify(auxiliary.at(-1)) + '\n');
+        throw new Error('The parent-owned auxiliary request failed.');
+      }
+      await queueSteering(agent, signal, 'active-steering', ['Keep this instruction.', 'Second part.']);
       return { ...decision, messages: [...decision.messages, {
         id: randomUUID(), role: 'user', source: { kind: 'fixture-clock' },
         content: [{ type: 'text', text: 'Scoped observation from pre-step.' }],
       }] };
-    });
-    agentCtx.on('system-prompt/assemble', async (_assembly, { signal }, next) => {
-      if (++steps === 4) {
-        appendFileSync(marker, 'second prompt pending\n');
-        await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
-        appendFileSync(marker, 'second prompt canceled\n');
-        signal.throwIfAborted();
-      }
-      return next();
     });
   } });
   const removeInvalid = ctx.systemPrompt.section({
@@ -1446,7 +1557,13 @@ export async function apply(ctx, { marker }) {
   handle.agent.followup({ id: 'rewrite-input', role: 'user', source: { kind: 'user' },
     content: [{ type: 'text', text: 'This original input cannot be removed.' }] });
   await handle.agent.whenIdle();
-  handle.agent.followup({ id: randomUUID(), role: 'user', source: { kind: 'user' },
+  handle.agent.followup({ id: 'reject-step', role: 'user', source: { kind: 'user' },
+    content: [{ type: 'text', text: 'This proposed request is blocked.' }] });
+  await handle.agent.whenIdle();
+  handle.agent.followup({ id: 'oversized-context', role: 'user', source: { kind: 'user' },
+    content: [{ type: 'text', text: 'This request would exceed the contribution limit.' }] });
+  await handle.agent.whenIdle();
+  handle.agent.followup({ id: 'series-fixture', role: 'user', source: { kind: 'user' },
     content: [{ type: 'text', text: 'Keep this dependency-owned turn open.' }] });
 }
 "#,
@@ -1464,6 +1581,7 @@ export function apply(ctx, { marker }) {
   ctx.on('session/event', () => appendFileSync(marker, 'unexpected session event\n'));
   ctx.on('system-prompt/assemble', () => { throw new Error('Prompt assembly leaked to another mount.'); });
   ctx.on('agent/pre-step', () => { throw new Error('Pre-step leaked to another mount.'); });
+  ctx.on('agent/compaction-policy', () => { throw new Error('Compaction policy leaked to another mount.'); });
   ctx.effect(() => {
     if (ctx.agents.list().length) appendFileSync(marker, 'unexpected agent\n');
   });
@@ -1544,27 +1662,71 @@ export function apply(ctx, { marker }) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !std::fs::read_to_string(&marker)
         .unwrap_or_default()
-        .contains("second prompt pending")
+        .contains("third pre-step pending")
     {
         assert!(
             Instant::now() < deadline,
-            "The dependency-owned turn did not reach its next prompt assembly."
+            "The dependency-owned turn did not reach its next pre-step hook.\n{}\n{:?}",
+            std::fs::read_to_string(&marker).unwrap_or_default(),
+            store
+                .conversation_receipt("plugin:fixture-consumer:selected", "series-fixture")
+                .unwrap(),
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    provider.waiting.store(true, SeqCst);
+    std::fs::write(format!("{}.hold", marker.display()), b"").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while provider.calls.load(SeqCst) < 4 {
+        assert!(
+            Instant::now() < deadline,
+            "The second DSH child did not reach its provider."
         );
         std::thread::sleep(Duration::from_millis(15));
     }
     {
+        let active = engine.active.lock().unwrap();
+        let client = active.client_id("selected").unwrap();
+        let shared = active
+            .dsh_run(client)
+            .unwrap()
+            .dsh_prompt
+            .get()
+            .unwrap()
+            .budget
+            .get()
+            .unwrap();
+        assert_eq!(shared.usage().model_calls, 5);
+    }
+    {
         let contexts = provider.contexts.lock().unwrap();
-        assert_eq!(contexts.len(), 1);
-        let system = &contexts[0][0].content;
+        assert!(contexts.len() >= 2);
+        let selected = contexts
+            .iter()
+            .find(|context| {
+                context
+                    .iter()
+                    .any(|message| message.content.contains("Scoped value local."))
+            })
+            .expect("selected DSH context");
+        let system = &selected[0].content;
         assert!(system.contains("Scoped value local.\n\nLast fixture section."));
-        assert!(contexts[0].iter().any(|message| {
+        assert!(contexts.iter().any(|context| context.iter().any(|message| {
             message.role == "user"
                 && message.content.contains("Runtime observation")
-                && message.content.contains("Scoped observation from pre-step.")
+                && message
+                    .content
+                    .contains("Scoped observation from pre-step.")
                 && message
                     .content
                     .ends_with("Keep this dependency-owned turn open.")
-        }));
+        })));
+        assert!(contexts.iter().any(|context| context.iter().any(|message| {
+            message.role == "user"
+                && message
+                    .content
+                    .ends_with("Keep this instruction.\nSecond part.")
+        })));
     }
     let failed = store
         .conversation_receipt("plugin:fixture-consumer:selected", "invalid-prompt")
@@ -1575,33 +1737,84 @@ export function apply(ctx, { marker }) {
         .as_str()
         .unwrap()
         .contains("DSH prompt preparation failed"));
-    let rewrite = store
-        .conversation_receipt("plugin:fixture-consumer:selected", "rewrite-input")
-        .unwrap()
-        .unwrap();
-    assert_eq!(rewrite.state, dolores_core::conversation::InputState::Failed);
-    assert!(rewrite.outcome.unwrap()["error"]
-        .as_str()
-        .unwrap()
-        .contains("must preserve the admitted input"));
+    for (input, expected) in [
+        ("rewrite-input", "must preserve the admitted input"),
+        ("reject-step", "rejected the native request"),
+        (
+            "oversized-context",
+            "contributions exceed the native limits",
+        ),
+    ] {
+        let receipt = store
+            .conversation_receipt("plugin:fixture-consumer:selected", input)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            receipt.state,
+            dolores_core::conversation::InputState::Failed
+        );
+        let outcome = receipt.outcome.unwrap();
+        assert!(
+            outcome["error"].as_str().unwrap().contains(expected),
+            "{outcome}"
+        );
+        let events = store
+            .run_events("selected", &receipt.lease.execution.run)
+            .unwrap();
+        assert!(!events.iter().any(|event| event.kind == "dshPromptPrepared"));
+    }
     let runs = store.runs("selected").unwrap();
-    assert_eq!(runs.len(), 3);
+    assert_eq!(runs.len(), 7);
     let running = runs
         .iter()
-        .find(|run| run.id != failed.lease.execution.run && run.id != rewrite.lease.execution.run)
+        .find(|run| run.input == "Keep this dependency-owned turn open.")
         .unwrap();
+    let auxiliary = runs
+        .iter()
+        .find(|run| {
+            run.parent_run.as_deref() == Some(running.id.as_str())
+                && run.state == dolores_core::RunState::Completed
+        })
+        .unwrap();
+    assert_eq!(auxiliary.state, dolores_core::RunState::Completed);
+    assert_eq!(auxiliary.settings.max_output_tokens, Some(48));
+    let dispatch = store
+        .run_events("selected", &auxiliary.id)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.kind == "dshModelDispatch")
+        .unwrap();
+    assert_eq!(dispatch.data["installation"], "fixture-consumer");
+    assert_eq!(dispatch.data["parentRun"], running.id);
+    assert_eq!(dispatch.data["purpose"], "compaction");
     let events = store.run_events("selected", &running.id).unwrap();
     let prompt = events
         .iter()
         .find(|event| event.kind == "dshPromptPrepared")
         .unwrap();
+    let compaction_policies: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == "dshCompactionPolicy")
+        .collect();
+    assert_eq!(compaction_policies.len(), 3);
+    assert!(compaction_policies
+        .iter()
+        .all(|event| event.data["policy"] == "defer"
+            && event.data["trigger"] == "pressure"
+            && event.data["protocolPressure"] == 85));
+    assert!(compaction_policies[0].sequence < prompt.sequence);
     assert_eq!(prompt.data["installation"], "fixture-consumer");
     assert_eq!(prompt.data["number"], 1);
+    assert_eq!(prompt.data["steering"], json!([]));
     assert_eq!(prompt.data["sections"][0]["name"], "first");
-    assert!(prompt.data["contexts"].as_array().unwrap().iter().any(|context| {
-        context["name"] == "agent/pre-step/fixture-clock"
-            && context["digest"].as_str().unwrap().starts_with("sha256:")
-    }));
+    assert!(prompt.data["contexts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|context| {
+            context["name"] == "agent/pre-step/fixture-clock"
+                && context["digest"].as_str().unwrap().starts_with("sha256:")
+        }));
     call(
         "selected",
         Request::Activate {
@@ -1631,8 +1844,8 @@ export function apply(ctx, { marker }) {
         &lines[5..],
         [
             "prompt failure reported",
-            "second prompt pending",
-            "second prompt canceled",
+            "third pre-step pending",
+            "third pre-step canceled",
             "disposed consumer",
             "disposed provider",
         ]
@@ -1641,7 +1854,105 @@ export function apply(ctx, { marker }) {
         store.saved_draft("selected").unwrap(),
         "Keep the selected chat draft."
     );
-    assert_eq!(provider.calls.load(SeqCst), 1);
+    let cancelled = store
+        .runs("selected")
+        .unwrap()
+        .into_iter()
+        .find(|run| run.id == running.id)
+        .unwrap();
+    assert_eq!(cancelled.state, dolores_core::RunState::Cancelled);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !store.runs("selected").unwrap().iter().any(|run| {
+        run.parent_run.as_deref() == Some(running.id.as_str())
+            && run.state == dolores_core::RunState::Cancelled
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "The held DSH child did not record cancellation."
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let task_inputs = store.task_inputs("selected").unwrap();
+    let steering = task_inputs
+        .entries
+        .iter()
+        .find(|input| {
+            input
+                .origin
+                .as_ref()
+                .is_some_and(|origin| origin.message == "active-steering")
+        })
+        .unwrap();
+    assert_eq!(steering.run.as_deref(), Some(running.id.as_str()));
+    assert_eq!(
+        steering.state,
+        dolores_core::harness_task::InputState::Applied
+    );
+    assert_eq!(steering.text, "Keep this instruction.\nSecond part.");
+    let events = store.run_events("selected", &running.id).unwrap();
+    let prompts: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == "dshPromptPrepared")
+        .collect();
+    assert_eq!(prompts.len(), 2);
+    let proof = steering
+        .origin
+        .as_ref()
+        .unwrap()
+        .plugin_event
+        .as_ref()
+        .unwrap();
+    assert_eq!(prompts[1].data["number"], 2);
+    assert_eq!(prompts[1].data["segment"], proof.segment);
+    assert_eq!(
+        prompts[1].data["steering"],
+        json!([{"message":"active-steering","event":proof.sequence}])
+    );
+    let projected = store
+        .recent_plugin_conversation_inputs("plugin:fixture-consumer:selected", 1)
+        .unwrap()
+        .into_iter()
+        .find(|turn| turn.receipt.lease.execution.run == running.id)
+        .unwrap();
+    assert_eq!(
+        projected
+            .messages
+            .iter()
+            .map(|message| message["source"]["kind"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "user",
+            "runtime-context",
+            "fixture-clock",
+            "user",
+            "runtime-context",
+            "user"
+        ]
+    );
+    assert_eq!(projected.messages[3]["id"], "active-steering");
+    assert_eq!(projected.messages[5]["id"], "cancel-steering");
+    assert_eq!(projected.context_times.len(), 3);
+    assert_eq!(projected.requests.len(), 2);
+    assert_eq!(projected.requests[0].position, 1);
+    assert!(!projected.requests[0].request.starts_series);
+    assert_eq!(projected.requests[1].position, 4);
+    assert_eq!(projected.requests[1].request.model, "fixture");
+    assert!(projected.requests[1].request.starts_series);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == "dshContextAdmitted")
+            .count(),
+        2
+    );
+    assert!(store
+        .messages("selected")
+        .unwrap()
+        .iter()
+        .all(|message| !message
+            .content
+            .contains("Scoped observation from pre-step.")));
+    assert_eq!(provider.calls.load(SeqCst), 4);
     engine.call_with_dsh(Command::Shutdown).unwrap();
     assert!(std::fs::read_to_string(marker)
         .unwrap()

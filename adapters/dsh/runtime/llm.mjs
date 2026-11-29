@@ -1,6 +1,7 @@
 import LlmRuntime, { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
+import { nativeWork } from './authority.mjs';
 
 const unsupported = message => new LlmError(message, 'NATIVE_MODEL_UNSUPPORTED');
 
@@ -8,7 +9,7 @@ function messages(options, authority) {
   if (options.sessionId !== undefined && options.sessionId !== authority.sessionId) {
     throw unsupported('The DSH model request names another conversation.');
   }
-  if (options.tools?.length || options.toolHistory !== undefined || options.temperature !== undefined
+  if (options.toolHistory !== undefined || options.temperature !== undefined
       || options.reasoningEffort !== undefined || options.stop?.length) {
     throw unsupported('Native DSH model jobs support text and an output token allowance.');
   }
@@ -41,7 +42,10 @@ function usageChunk(usage) {
 
 export async function installNativeLlm(ctx, authority, native) {
   const lifetime = new AbortController();
-  const call = (request, signal = lifetime.signal) => native({ ...authority, request }, signal);
+  const call = (request, signal = lifetime.signal) => {
+    const work = nativeWork.getStore();
+    return native({ ...authority, request, ...(work && { run: work.run }) }, signal);
+  };
 
   class NativeAdapter extends LlmAdapter {
     providerInfo() { return { id: 'dolores', name: 'Dolores' }; }
@@ -52,15 +56,15 @@ export async function installNativeLlm(ctx, authority, native) {
       return info;
     }
     async *stream(options) {
-      const signal = options.signal
-        ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal;
+      const work = nativeWork.getStore();
+      const signal = AbortSignal.any([lifetime.signal, options.signal, work?.signal].filter(Boolean));
       const text = messages(options, authority);
       const id = randomUUID();
       let content = '';
       try {
         await call({
           kind: 'start', id, model: options.model, maxTokens: options.maxTokens,
-          purpose: options.purpose, messages: text,
+          purpose: options.purpose, messages: text, tools: options.tools ?? [],
         }, signal);
         while (true) {
           signal.throwIfAborted();
@@ -69,6 +73,19 @@ export async function installNativeLlm(ctx, authority, native) {
             if (!content) yield { type: 'block-start', index: 0, blockType: 'text' };
             content += delta;
             yield { type: 'text-delta', index: 0, text: delta };
+          }
+          for (const call of page.calls ?? []) {
+            if (typeof call?.id !== 'string' || typeof call?.name !== 'string'
+                || typeof call?.arguments !== 'string') {
+              throw unsupported('Native DSH returned an invalid completed tool call.');
+            }
+            yield {
+              type: 'block-start', index: 1, blockType: 'tool-call',
+            };
+            yield {
+              type: 'block-end', index: 1,
+              block: { type: 'tool-call', id: call.id, name: call.name, arguments: call.arguments },
+            };
           }
           if (page.outcome) {
             if (content) yield { type: 'block-end', index: 0, block: { type: 'text', text: content } };

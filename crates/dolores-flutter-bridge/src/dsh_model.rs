@@ -1,6 +1,9 @@
 //! Bounded text generation for installation-owned DSH jobs.
 use crate::{permissions::PermissionGuard, run_journal::RunLog, Engine, Run};
-use dolores_core::{Message, ModelProvider, RequestSettings, Role, RunSnapshot, RunState};
+use dolores_core::{
+    AgentMessage, AgentTurn, Message, ModelProvider, RequestSettings, Role, RunSnapshot, RunState,
+    ToolSpec,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -18,6 +21,7 @@ const SECONDS: u32 = 60;
 pub(super) struct Request {
     pub grant: String,
     pub session_id: String,
+    pub run: Option<crate::dsh_agent::ScopedRun>,
     pub request: Operation,
 }
 
@@ -35,6 +39,8 @@ pub(super) enum Operation {
         model: String,
         max_tokens: Option<u32>,
         messages: Vec<TextMessage>,
+        #[serde(default)]
+        tools: Vec<ToolSpec>,
         purpose: Option<Purpose>,
     },
     Poll {
@@ -72,7 +78,25 @@ impl Drop for Job {
     }
 }
 
-pub(super) fn describe(engine: &Engine, session: &str) -> Result<Value, String> {
+pub(super) fn describe(
+    engine: &Engine,
+    session: &str,
+    parent: Option<&RunLog>,
+) -> Result<Value, String> {
+    if let Some(parent) = parent {
+        let binding = parent
+            .dsh_prompt
+            .get()
+            .ok_or("The DSH parent route is unavailable.")?;
+        binding.guard.recheck()?;
+        return Ok(model_info(
+            &binding.model,
+            binding
+                .context_window
+                .unwrap_or(dolores_core::DEFAULT_CONTEXT_WINDOW_TOKENS),
+            binding.settings,
+        ));
+    }
     let model = engine.store.preferences()?.model;
     let effective = engine.effective_settings(Some(session))?;
     let connection = engine
@@ -84,11 +108,31 @@ pub(super) fn describe(engine: &Engine, session: &str) -> Result<Value, String> 
             "Reconnect the selected Dolores model before requesting DSH generation.".into(),
         );
     }
-    Ok(json!({
+    Ok(model_info(
+        &model,
+        effective.context_window_tokens,
+        effective.request,
+    ))
+}
+
+fn model_info(model: &str, window: u32, settings: RequestSettings) -> Value {
+    json!({
         "provider":"dolores", "id":model, "name":model, "inputModalities":["text"],
-        "context":{"contextWindow":effective.context_window_tokens},
-        "defaultMaxTokens":effective.request.max_output_tokens.unwrap_or(TOKENS).min(TOKENS),
-    }))
+        "context":{"contextWindow":window},
+        "defaultMaxTokens":settings.max_output_tokens.unwrap_or(TOKENS).min(TOKENS),
+    })
+}
+
+fn bounded_settings(mut settings: RequestSettings, max_tokens: Option<u32>) -> RequestSettings {
+    settings.max_output_tokens = Some(
+        settings
+            .max_output_tokens
+            .unwrap_or(TOKENS)
+            .min(max_tokens.unwrap_or(TOKENS))
+            .min(TOKENS),
+    );
+    settings.timeout_seconds = settings.timeout_seconds.min(SECONDS);
+    settings
 }
 
 pub(super) struct Start {
@@ -96,14 +140,16 @@ pub(super) struct Start {
     pub model: String,
     pub max_tokens: Option<u32>,
     pub messages: Vec<TextMessage>,
+    pub tools: Vec<ToolSpec>,
     pub purpose: Option<Purpose>,
 }
 
 pub(super) fn start(
     engine: &Engine,
-    guard: PermissionGuard,
+    guard: Arc<PermissionGuard>,
     cancel: CancellationToken,
     request: Start,
+    parent: Option<Arc<RunLog>>,
 ) -> Result<Job, String> {
     if uuid::Uuid::parse_str(&request.id).is_err() || request.id.len() != 36 {
         return Err("Invalid DSH model job identity.".into());
@@ -133,7 +179,27 @@ pub(super) fn start(
     if request.max_tokens == Some(0) {
         return Err("DSH model output limit must be positive.".into());
     }
-    let (model, settings, provider) = {
+    let (model, settings, provider) = if let Some(parent) = &parent {
+        let binding = parent
+            .dsh_prompt
+            .get()
+            .ok_or("The DSH parent route is unavailable.")?;
+        if request.model != binding.model {
+            return Err("Choose the model pinned by the native parent run.".into());
+        }
+        let settings = bounded_settings(binding.settings, request.max_tokens);
+        let provider = binding
+            .provider
+            .with_generation_settings(settings)
+            .or_else(|error| {
+                if binding.provider.request_settings() == Some(settings) {
+                    Ok(binding.provider.clone())
+                } else {
+                    Err(error)
+                }
+            })?;
+        (binding.model.clone(), settings, provider)
+    } else {
         let connection = engine
             .connection
             .lock()
@@ -142,17 +208,13 @@ pub(super) fn start(
         if request.model != model || model.is_empty() {
             return Err("Choose the model currently selected in Dolores.".into());
         }
-        let mut settings = engine.effective_settings(Some(&guard.session))?.request;
-        settings.max_output_tokens = Some(
-            settings
-                .max_output_tokens
-                .unwrap_or(TOKENS)
-                .min(request.max_tokens.unwrap_or(TOKENS))
-                .min(TOKENS),
+        let settings = bounded_settings(
+            engine.effective_settings(Some(&guard.session))?.request,
+            request.max_tokens,
         );
-        settings.timeout_seconds = settings.timeout_seconds.min(SECONDS);
         (model, settings, connection.foreground_provider(settings)?)
     };
+    let tools = request.tools;
     let messages: Vec<_> = request
         .messages
         .into_iter()
@@ -179,11 +241,30 @@ pub(super) fn start(
         return Err("DSH model input exceeds the selected model's context allowance.".into());
     }
     guard.recheck()?;
-    let scope = engine.conversation_scope(&guard.session)?;
+    if cancel.is_cancelled() {
+        return Err("DSH model job was stopped.".into());
+    }
+    if let Some(parent) = &parent {
+        parent.check_conversation()?;
+        let budget = parent
+            .dsh_prompt
+            .get()
+            .and_then(|binding| binding.budget.get())
+            .ok_or("The native parent has no bound model budget.")?;
+        if !budget.reserve_model(true) {
+            return Err(budget
+                .error()
+                .unwrap_or_else(|| "The parent model budget has no auxiliary allowance.".into()));
+        }
+    }
     let (installation, revision) = guard
         .installation
         .clone()
         .ok_or("DSH model installation is unavailable.")?;
+    let scope = parent
+        .is_none()
+        .then(|| engine.conversation_scope(&guard.session))
+        .transpose()?;
     let client_id = engine.next_owned_conversation_id()?;
     let log = RunLog::new(engine.store.clone(), request.id.clone());
     let (unused, events) = mpsc::channel(1);
@@ -191,18 +272,22 @@ pub(super) fn start(
         .active
         .lock()
         .map_err(|_| "Native run state unavailable.")?;
-    let admission = active.reserve_primary(
-        Run {
-            thread: Some(guard.session.clone()),
-            id: client_id,
-            cancel: cancel.clone(),
-            events,
-            approvals: Arc::new(Mutex::new(None)),
-        },
-        scope,
-    )?;
+    let admission = if let Some(scope) = scope {
+        Some(active.reserve_primary(
+            Run {
+                thread: Some(guard.session.clone()),
+                id: client_id,
+                cancel: cancel.clone(),
+                events,
+                approvals: Arc::new(Mutex::new(None)),
+            },
+            scope,
+        )?)
+    } else {
+        None
+    };
     let saved = engine.store.begin_run(&RunSnapshot {
-        parent_run: None,
+        parent_run: parent.as_ref().map(|parent| parent.id.clone()),
         segments: 1,
         id: log.id.clone(),
         thread: guard.session.clone(),
@@ -218,7 +303,9 @@ pub(super) fn start(
         effective_settings: None,
     });
     if let Err(error) = saved {
-        active.remove(client_id);
+        if admission.is_some() {
+            active.remove(client_id);
+        }
         return Err(error);
     }
     drop(active);
@@ -228,22 +315,33 @@ pub(super) fn start(
     let control = cancel.clone();
     engine.runtime.spawn(async move {
         let _unused = unused;
-        let release = ReleaseSlot(active, client_id);
+        let release = admission.as_ref().map(|_| ReleaseSlot(active, client_id));
         let result = async {
-            let _permit = tokio::time::timeout(
-                Duration::from_secs(settings.timeout_seconds.into()),
-                admission.acquire(client_id, &control),
-            ).await.map_err(|_| "DSH model job timed out waiting for native admission.")??;
+            let _permit = if let Some(admission) = &admission {
+                Some(tokio::time::timeout(
+                    Duration::from_secs(settings.timeout_seconds.into()),
+                    admission.acquire(client_id, &control),
+                ).await.map_err(|_| "DSH model job timed out waiting for native admission.")??)
+            } else {
+                None
+            };
+            if control.is_cancelled() {
+                return Err("DSH model job was stopped.".into());
+            }
+            if let Some(parent) = &parent {
+                parent.check_conversation()?;
+            }
             guard.recheck()?;
             log.record(Some(RunState::Running), "dshModelDispatch", json!({
                 "installation":installation,"revision":revision,"inputTokensEstimate":input_tokens + 3,
+                "parentRun":parent.as_ref().map(|parent| &parent.id),
                 "purpose":match request.purpose { Some(Purpose::Compaction) => "compaction", Some(Purpose::SessionTitle) => "session-title", None => "auxiliary" },
             })).await?;
             guard.recheck()?;
-            generate(provider.as_ref(), messages, &output, settings, control.clone()).await
+            generate(provider.as_ref(), messages, tools, output, settings, control.clone()).await
         }.await;
         let (state, mut value) = match result {
-            Ok(reply) => (RunState::Completed, json!({"usage":reply.usage,"outputLimit":reply.output_limit,"outputBytes":reply.answer.len()})),
+            Ok(reply) => (RunState::Completed, json!({"usage":reply.usage,"outputLimit":reply.output_limit,"outputBytes":reply.content.len(),"calls":reply.calls})),
             Err(error) if control.is_cancelled() => (RunState::Cancelled, json!({"cancelled":true,"error":error})),
             Err(error) => (RunState::Failed, json!({"error":error})),
         };
@@ -274,19 +372,95 @@ impl Drop for ReleaseSlot {
 async fn generate(
     provider: &dyn ModelProvider,
     messages: Vec<Message>,
-    output: &mpsc::Sender<String>,
+    tools: Vec<ToolSpec>,
+    output: mpsc::Sender<String>,
     settings: RequestSettings,
     cancel: CancellationToken,
-) -> Result<dolores_core::Reply, String> {
+) -> Result<AgentTurn, String> {
     let child = cancel.child_token();
     let _abort = child.clone().drop_guard();
+    let messages = messages
+        .into_iter()
+        .map(|message| AgentMessage {
+            parts: message.parts,
+            role: match message.role {
+                Role::User => "user",
+                Role::Assistant => "assistant",
+                Role::System => "system",
+            }
+            .into(),
+            content: message.content,
+            calls: vec![],
+            call_id: None,
+        })
+        .collect::<Vec<_>>();
     tokio::select! { biased;
         _ = cancel.cancelled() => Err("DSH model job was stopped.".into()),
         result = tokio::time::timeout(
             Duration::from_secs(settings.timeout_seconds.into()),
-            dolores_core::stream_chat_reply(provider, messages, output.clone(), child),
-        ) => result.map_err(|_| "DSH model job exceeded its deadline.".to_owned())?,
+            generate_turn(provider, messages, tools.clone(), output.clone(), child),
+        ) => {
+            let turn = result.map_err(|_| "DSH model job exceeded its deadline.".to_owned())??;
+            validate_turn(&turn, &tools)?;
+            Ok(turn)
+        },
     }
+}
+
+async fn generate_turn(
+    provider: &dyn ModelProvider,
+    messages: Vec<AgentMessage>,
+    tools: Vec<ToolSpec>,
+    output: mpsc::Sender<String>,
+    cancel: CancellationToken,
+) -> Result<AgentTurn, String> {
+    if !tools.is_empty() {
+        return provider
+            .stream_tool_turn(&messages, &tools, output.clone(), cancel)
+            .await;
+    }
+    let messages = messages
+        .into_iter()
+        .map(|message| Message {
+            parts: message.parts,
+            role: match message.role.as_str() {
+                "user" => Role::User,
+                "assistant" => Role::Assistant,
+                _ => Role::System,
+            },
+            content: message.content,
+        })
+        .collect();
+    let reply = dolores_core::stream_chat_reply(provider, messages, output, cancel).await?;
+    Ok(AgentTurn {
+        output_limit: reply.output_limit,
+        content: reply.answer,
+        calls: vec![],
+        usage: reply.usage,
+    })
+}
+
+fn validate_turn(turn: &AgentTurn, tools: &[ToolSpec]) -> Result<(), String> {
+    if turn.calls.len() > dolores_core::MAX_TOOL_CALLS {
+        return Err("Native DSH returned too many tool calls. No proposal was dispatched.".into());
+    }
+    let mut ids = std::collections::HashSet::new();
+    let names: std::collections::HashSet<_> = tools.iter().map(|tool| tool.name.as_str()).collect();
+    for call in &turn.calls {
+        dolores_core::validate_call(call)?;
+        if !ids.insert(&call.id) {
+            return Err("Native DSH reused a tool call ID. No proposal was dispatched.".into());
+        }
+        if !names.contains(call.name.as_str()) {
+            return Err(
+                "Native DSH requested an unavailable tool. No proposal was dispatched.".into(),
+            );
+        }
+        serde_json::from_str::<Value>(&call.arguments).map_err(|_| {
+            "Native DSH returned malformed tool arguments. No proposal was dispatched."
+        })?;
+    }
+    Ok(())
 }
 
 impl Job {
@@ -310,6 +484,10 @@ impl Job {
                 self.outcome.has_changed().is_err().then(|| json!({"error":"DSH model job ended without a settled receipt. Inspect the saved run before retrying."}))
             })
             .filter(|_| self.text.is_empty());
-        json!({"deltas":deltas,"outcome":outcome})
+        let calls = outcome
+            .as_ref()
+            .and_then(|value| value.get("calls"))
+            .cloned();
+        json!({"deltas":deltas,"calls":calls.unwrap_or_else(|| json!([])),"outcome":outcome})
     }
 }

@@ -150,7 +150,7 @@ pub struct ToolCall {
     pub name: String,
     pub arguments: String,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ToolSpec {
     pub name: String,
     pub description: String,
@@ -466,6 +466,7 @@ pub trait ToolApproval: Send + Sync {
 pub struct SteeringInput {
     pub text: String,
     pub skills: Vec<crate::ProjectSkill>,
+    pub origin: Option<crate::conversation::InputOrigin>,
 }
 async fn emit(
     events: &mpsc::Sender<AgentEvent>,
@@ -614,8 +615,32 @@ pub trait StepPrompt: Send + Sync {
     async fn prepare(
         &self,
         number: usize,
+        step: usize,
+        steering: &[crate::conversation::InputOrigin],
+        after_compaction: bool,
         cancel: CancellationToken,
     ) -> Result<PromptContribution, String>;
+
+    /// Called after the composed request passes native capacity and before any
+    /// provider work. Preparation alone does not admit projected context.
+    async fn admit(&self, _number: usize, cancel: CancellationToken) -> Result<(), String> {
+        if cancel.is_cancelled() {
+            return Err("Response stopped.".into());
+        }
+        self.check()
+    }
+
+    /// An installation can defer automatic recovery. Native bounds remain in
+    /// effect, including a stop after a provider-confirmed context rejection.
+    async fn compaction_policy(
+        &self,
+        _trigger: crate::context_recovery::CompactionTrigger,
+        _capacity: &crate::context_recovery::ContextCapacity,
+        _protocol_pressure: u64,
+        _cancel: CancellationToken,
+    ) -> Result<crate::context_recovery::CompactionPolicy, String> {
+        Ok(crate::context_recovery::CompactionPolicy::UseNative)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -716,6 +741,7 @@ pub async fn run_agent_with_step_prompt(
     let mut output_bytes = 0;
     let mut output_recoveries = 0;
     let mut model_retries = 0;
+    let mut prompt_step = 0;
     let mut forced_compaction = None;
     let mut overflow_retry_used = false;
     // Keep a selected fallback for this run only; do not mutate saved settings.
@@ -750,6 +776,7 @@ pub async fn run_agent_with_step_prompt(
         return Err("Selected screenshot exceeds this model's context allowance. Choose a larger-context image model or compact/start a fresh chat; your screenshot and draft remain. Nothing was sent.".into());
     }
     for number in 1..=model_limit {
+        let instruction_count = instructions.len();
         let mut specs = catalogue.specs();
         let guidance = prepare_external_tool_context(
             vec![
@@ -768,7 +795,8 @@ pub async fn run_agent_with_step_prompt(
         )?;
         base_system = guidance[0].content.clone();
         messages[0].content = base_system.clone();
-        collect_steering(approval, &mut messages, &mut instructions, &mut base_system)?;
+        let mut steering =
+            collect_steering(approval, &mut messages, &mut instructions, &mut base_system)?;
         let request_messages = crate::agent_projection::project(&messages, &protected_evidence);
         let capacity = crate::context_recovery::context_capacity(
             &request_messages,
@@ -779,13 +807,41 @@ pub async fn run_agent_with_step_prompt(
         )?;
         let protocol_pressure = provider.continuation_pressure_percent();
         let rejected_tokens = forced_compaction.take();
-        let needs_compaction = rejected_tokens.is_some()
-            || capacity.pressure_percent.saturating_add(protocol_pressure) >= 80;
+        let overall_pressure = capacity.pressure_percent.saturating_add(protocol_pressure);
+        let mut needs_compaction = rejected_tokens.is_some() || overall_pressure >= 80;
+        let mut compaction_deferred = false;
         let mut compacted = false;
         if needs_compaction && (!recovery_available || number == model_limit) {
             return Ok(checkpoint_reply(summary, "Model context checkpoint saved. Compact the conversation before continuing. Completed work remains; recovery never replays completed actions."));
         }
-        if needs_compaction && recovery_available && number < model_limit {
+        if needs_compaction {
+            if let Some(prompt) = step_prompt {
+                use crate::context_recovery::{CompactionPolicy, CompactionTrigger};
+                let trigger = if rejected_tokens.is_some() {
+                    CompactionTrigger::ContextOverflow
+                } else {
+                    CompactionTrigger::Pressure
+                };
+                let policy = tokio::select! { biased;
+                    _ = cancel.cancelled() => return Err("Response stopped.".into()),
+                    result = prompt.compaction_policy(trigger, &capacity, protocol_pressure, cancel.clone()) => result,
+                };
+                match policy {
+                    Ok(CompactionPolicy::UseNative) => {}
+                    Ok(CompactionPolicy::Defer) => {
+                        if rejected_tokens.is_some() || overall_pressure >= 100 {
+                            return Ok(checkpoint_reply(summary, "The plugin deferred automatic compaction. Saved progress is available for review. The model needs a smaller context before continuing."));
+                        }
+                        compaction_deferred = true;
+                        needs_compaction = false;
+                    }
+                    Err(error) => {
+                        return Ok(checkpoint_reply(summary, &format!("The plugin's compaction policy could not finish: {error} Saved work remains available for review.")));
+                    }
+                }
+            }
+        }
+        if needs_compaction {
             emit(
                 &events,
                 AgentEvent::TaskMaintenance { active: true },
@@ -888,7 +944,12 @@ pub async fn run_agent_with_step_prompt(
             window_start = summary.model_calls;
             output_bytes = 0;
         }
-        collect_steering(approval, &mut messages, &mut instructions, &mut base_system)?;
+        steering.extend(collect_steering(
+            approval,
+            &mut messages,
+            &mut instructions,
+            &mut base_system,
+        )?);
         if !shared.reserve_model(child) {
             if let Some(error) = shared.error() {
                 return Err(error);
@@ -921,9 +982,17 @@ pub async fn run_agent_with_step_prompt(
         let mut request_messages = crate::agent_projection::project(&messages, &protected_evidence);
         let mut step_tools = vec![];
         if let Some(prompt) = step_prompt {
+            // Native retries still have distinct budget and receipt numbers. A
+            // changed input batch starts a fresh hook proposal on that retry.
+            if prompt_step == 0
+                || model_retries == 0 && rejected_tokens.is_none()
+                || instructions.len() != instruction_count
+            {
+                prompt_step += 1;
+            }
             let contribution = tokio::select! { biased;
                 _ = cancel.cancelled() => return Err("Response stopped.".into()),
-                result = prompt.prepare(number, cancel.clone()) => match result {
+                result = prompt.prepare(number, prompt_step, &steering, compacted, cancel.clone()) => match result {
                     Ok(contribution) => contribution,
                     Err(error) if summary.model_calls > 0 => {
                         return Ok(checkpoint_reply(summary,&format!("{error} Completed work is saved. Review the plugin before continuing.")));
@@ -972,12 +1041,14 @@ pub async fn run_agent_with_step_prompt(
         if rejected_tokens.is_some_and(|previous| tokens >= previous) {
             return Ok(checkpoint_reply(summary,"The provider rejected this context, and compaction could not produce a smaller request. Progress is saved; inspect the model context setting and task checkpoint before continuing. The rejected request was not repeated."));
         }
-        if crate::input_token_allowance(
-            provider.context_window_tokens(),
-            provider.request_settings().unwrap_or_default(),
-        )?
-        .is_some_and(|limit| tokens > limit)
-        {
+        let capacity_window = provider
+            .context_window_tokens()
+            .or(compaction_deferred.then_some(crate::DEFAULT_CONTEXT_WINDOW_TOKENS));
+        if crate::input_token_allowance(capacity_window, settings)?.is_some_and(|limit| {
+            tokens > limit
+                || compaction_deferred
+                    && (tokens.saturating_mul(100) / limit).saturating_add(protocol_pressure) >= 100
+        }) {
             return Ok(checkpoint_reply(
                 summary,
                 "The task reached this model's context allowance. Compact the conversation or start a new chat with its saved progress before continuing. Completed changes remain; no pending request ran.",
@@ -1026,7 +1097,21 @@ pub async fn run_agent_with_step_prompt(
         let mut streamed = String::new();
         let diagnostics = StreamDiagnostics::default();
         if let Some(prompt) = step_prompt {
-            prompt.check()?;
+            let admitted = tokio::select! { biased;
+                _ = cancel.cancelled() => return Err("Response stopped.".into()),
+                result = prompt.admit(number, cancel.clone()) => result,
+            };
+            if let Err(error) = admitted {
+                if summary.model_calls > 0 {
+                    return Ok(checkpoint_reply(
+                        summary,
+                        &format!(
+                            "{error} Completed work is saved. Review the plugin before continuing."
+                        ),
+                    ));
+                }
+                return Err(error);
+            }
         }
         let turn = {
             let request = async {
@@ -1933,7 +2018,8 @@ fn collect_steering(
     messages: &mut Vec<AgentMessage>,
     instructions: &mut Vec<AgentMessage>,
     base_system: &mut String,
-) -> Result<(), String> {
+) -> Result<Vec<crate::conversation::InputOrigin>, String> {
+    let mut origins = vec![];
     for input in approval.take_steering()? {
         if !input.skills.is_empty() {
             let (prepared, _) = crate::prepare_skill_context(
@@ -1967,9 +2053,10 @@ fn collect_steering(
             calls: vec![],
             call_id: None,
         });
+        origins.extend(input.origin);
     }
     approval.acknowledge_steering()?;
-    Ok(())
+    Ok(origins)
 }
 
 fn checkpoint_reply(summary: AgentSummary, answer: &str) -> AgentReply {
