@@ -21,8 +21,8 @@ Windows transfer instructions. The table below owns current status.
 | [HC04](hc04.md) | Source-preserving history import and native continuation | HC01 | Complete for the declared readers and Windows fixture journey | `eb4244a` |
 | [HC05](hc05.md) | IM delivery, shared learning and native companionship | HC03 | Complete for the Windows text-only fixture matrix | `799ddca` |
 | [HC06](hc06.md) | Generic web plugin surfaces and GenUI | HC03 | Complete for the declared Windows and fixture matrix | `6d51a7e` |
-| [HC07](hc07.md) | Advanced workflows and broader unchanged-plugin coverage | HC03, HC05, HC06 | Complete for the published support matrix | — |
-| [HC08](hc08.md) | Integrated Windows qualification and release support matrix | HC01–HC07 | Complete for the frozen Windows fixture matrix | — |
+| [HC07](hc07.md) | Advanced workflows and broader unchanged-plugin coverage | HC03, HC05, HC06 | In progress | — |
+| [HC08](hc08.md) | Integrated Windows qualification and release support matrix | HC01–HC07 | Planned | — |
 
 Default execution order is HC00–HC08. HC02 can proceed after HC00 independently
 of HC01, and HC04 can proceed after HC01 independently of the DSH runtime. Keep

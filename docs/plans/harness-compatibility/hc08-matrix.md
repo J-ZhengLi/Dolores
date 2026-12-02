@@ -1,10 +1,11 @@
 # HC08 qualification matrix
 
-Frozen 2026-12-03 for the Windows x64 fixture and native qualification run.
-The inventory, package bytes, public inputs, initial profile and per-journey
-boundaries below are the qualification record.
+Draft for Windows x64 qualification. The inventory identifies an HC07
+preflight stage. Freeze the final runtime and source digests, package hashes,
+public inputs, initial profile digests and per-journey pass criteria before
+integrated runs.
 
-| Dimension | Frozen value |
+| Dimension | Draft value |
 | --- | --- |
 | Host | Windows x64, Rust MSVC, Node 24.22.1 |
 | Native runtime | The staged runtime produced by scripts/stage-dsh-runtime.py from the working tree, with the full Node license and pinned lockfile |
@@ -17,13 +18,13 @@ boundaries below are the qualification record.
 | Outcomes | Native receipts, usage, authority, cancellation, state digests, package digests, rendered screenshots, and recovery errors |
 
 Live provider accounts, external channels, physical accessibility, and EH10
-qualification remain explicit exclusions from this frozen fixture matrix.
+qualification remain explicit exclusions from the fixture matrix.
 
-| Journey | Evidence and boundary |
+| Journey | Preflight evidence or required check |
 | --- | --- |
-| Native lifecycle and desktop/IM continuity | `cargo test -p dolores-flutter-bridge dsh_transport --lib -- --include-ignored --test-threads=1`; fixture receipts cover learning, queueing, Stop, cancellation and recovery |
+| Native lifecycle and desktop/IM continuity | The DSH transport suite provides fixture evidence. The integrated HC08.2 journey remains open. |
 | Context, model middleware and maintenance | `output/hc07/initial-history-policy` and ignored HC07 fixture directories |
-| History import and profile upgrade | Existing HC04 fixtures and native reopen/search/continue/export checks |
-| Package update, rollback and collision | `output/hc07/independent-preflight/probe-data4/receipt.json`; original archives retained and digest verified |
-| Build/runtime/offline paths | `python scripts/check-docs.py`, `cargo fmt --all -- --check`, staged runtime inventory and native transport tests |
-| Performance and recovery | Existing EH09/HC06 native receipts under `output/`; EH10 remains a separate acceptance gate |
+| History import and profile upgrade | HC04 provides synthetic import and continuation evidence. The older-profile upgrade remains open. |
+| Package update, rollback and collision | The [independent-plugin preflight](hc07.md#independent-plugin-preflight) records archive installation and version selection. Independent workflows remain open. |
+| Build/runtime/offline paths | The staged runtime passed focused transport checks. The Windows package and installer journey remains open. |
+| Performance and recovery | The comparison with HC00 bounds remains open. EH10 is a separate acceptance gate. |
