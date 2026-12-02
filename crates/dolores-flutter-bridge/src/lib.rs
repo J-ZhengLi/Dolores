@@ -39,7 +39,11 @@ mod dsh_agent;
 #[cfg(windows)]
 mod dsh_host;
 #[cfg(windows)]
+mod dsh_maintenance;
+#[cfg(windows)]
 mod dsh_model;
+#[cfg(windows)]
+mod dsh_primary;
 #[cfg(windows)]
 mod dsh_prompt;
 #[cfg(windows)]

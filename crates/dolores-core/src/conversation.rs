@@ -104,6 +104,43 @@ pub struct PluginHistoryTurn {
     pub text: String,
     pub created_at: i64,
     pub messages: Vec<serde_json::Value>,
+    pub context_times: std::collections::BTreeMap<String, u64>,
+    pub requests: Vec<PluginHistoryRequest>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginHistoryRequest {
+    pub position: usize,
+    pub time: u64,
+    pub request: PluginRequestProjection,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginRequestProjection {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starts_series: bool,
+}
+
+/// Context admitted to a provider attempt by the native owner. These records
+/// rebuild the installation's DSH projection outside native chat history.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AdmittedPluginContext {
+    pub number: usize,
+    pub time: u64,
+    pub steering: Vec<String>,
+    pub messages: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<PluginRequestProjection>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

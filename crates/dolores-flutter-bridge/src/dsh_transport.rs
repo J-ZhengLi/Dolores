@@ -82,7 +82,8 @@ impl Client {
         payload: Value,
         cancel: CancellationToken,
     ) -> Result<Value, String> {
-        self.call_with_deadline(method, payload, cancel, REQUEST).await
+        self.call_with_deadline(method, payload, cancel, REQUEST)
+            .await
     }
 
     pub(super) async fn call_with_deadline(

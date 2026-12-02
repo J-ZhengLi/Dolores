@@ -5,10 +5,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub(super) struct Fixture {
     pub(super) calls: AtomicUsize,
+    pub(super) protocol_pressure: AtomicUsize,
     pub(super) waiting: AtomicBool,
     pub(super) contexts: Mutex<Vec<Vec<AgentMessage>>>,
     pub(super) specs: Mutex<Vec<Vec<ToolSpec>>>,
     pub(super) tool: Mutex<Option<dolores_core::ToolCall>>,
+    pub(super) retry_tool_turn_once: AtomicBool,
     pub(super) settings: Mutex<RequestSettings>,
     pub(super) usage: Mutex<Option<dolores_core::TokenUsage>>,
 }
@@ -16,10 +18,12 @@ impl Default for Fixture {
     fn default() -> Self {
         Self {
             calls: AtomicUsize::new(0),
+            protocol_pressure: AtomicUsize::new(0),
             waiting: AtomicBool::new(false),
             contexts: Mutex::new(vec![]),
             specs: Mutex::new(vec![]),
             tool: Mutex::new(None),
+            retry_tool_turn_once: AtomicBool::new(false),
             settings: Mutex::new(RequestSettings::default()),
             usage: Mutex::new(None),
         }
@@ -27,6 +31,13 @@ impl Default for Fixture {
 }
 #[async_trait::async_trait]
 impl ModelProvider for Fixture {
+    fn model_retry_delay(&self, error: &str) -> Option<std::time::Duration> {
+        (error == "Transient conversation fixture failure.").then_some(std::time::Duration::ZERO)
+    }
+
+    fn continuation_pressure_percent(&self) -> u64 {
+        self.protocol_pressure.load(Ordering::SeqCst) as u64
+    }
     fn request_settings(&self) -> Option<RequestSettings> {
         Some(*self.settings.lock().unwrap())
     }
@@ -70,6 +81,9 @@ impl ModelProvider for Fixture {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.contexts.lock().unwrap().push(messages.to_vec());
         self.specs.lock().unwrap().push(specs.to_vec());
+        if self.retry_tool_turn_once.swap(false, Ordering::SeqCst) {
+            return Err("Transient conversation fixture failure.".into());
+        }
         while self.waiting.load(Ordering::SeqCst) {
             tokio::select! {_ = cancel.cancelled()=>return Err(stopped()),_=tokio::time::sleep(std::time::Duration::from_millis(2))=>{}}
         }

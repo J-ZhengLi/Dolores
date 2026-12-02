@@ -110,13 +110,41 @@ mutation in one transaction. Each installation may retain 32 units of up to
 identity. A fresh install receives a new identity. A lost acknowledgement
 quarantines the open domain until it is closed and reloaded from SQLite.
 
+The `dolores` KV backend also exposes `inspectMigration(descriptor)` and
+`migrate(descriptor, source, snapshot)`. Inspection returns the current unit
+format, digest and snapshot for a same-or-newer format. Migration compares the
+source version and digest and validates the entire replacement against the
+target declaration. SQLite archives the source and commits the replacement in
+one transaction. Each unit retains up to eight prior formats. A compatible
+upgrade may also archive the old format on its first successful mutation.
+Reading an older compatible format during upgrade leaves its version stamp
+unchanged until a write commits.
+
+On package rollback, units whose formats advanced open their retained older
+snapshots. Writes to that format stay with it, and a later reactivation of the
+newer format resumes its own saved state. Package versions using the same unit
+format share that format's state. If a package fails between unit migrations,
+the units that committed retain their prior snapshots for rollback. The next
+mount can inspect each unit's current format before resuming. These migrations
+commit per unit. Installation removal retains these snapshots under the same
+retired identity as the current units.
+
 `native.model.request` describes the selected provider route and starts,
 polls or stops a text-generation job. The mount's native grant supplies the
-chat and installation even when the caller omits a DSH session ID. The native
-run record binds one request identity and reports provider counters. Bounded
-polls deliver text deltas and the settled outcome. The caller closes the job
-when it stops consuming the iterator. Cancellation or disconnect releases
-the native admission slot. Native context and model settings apply.
+chat and installation even when the caller omits a DSH session ID. A job
+started inside a run-scoped callback also carries the admitted native run and
+input identity. It inherits that parent's provider route, permission snapshot,
+shared model budget and cancellation. A bounded child generation can lower the
+output allowance and uses its own provider continuation state. The child spends
+from the shared budget while retaining room for the parent. An idle maintenance
+callback carries the active native maintenance ID and uses the grant, model
+route and task budget captured at admission. Work outside a turn or maintenance
+uses the installation's own native admission slot.
+
+The run record binds each job identity to its installation and native parent
+when one exists. Bounded polls deliver text deltas, provider counters and the
+settled outcome. The caller closes the job when it stops consuming the iterator.
+Parent settlement, Stop or disconnect cancels linked jobs.
 
 `native.session.read` checks the installation grant, chat alias, current
 revision and any supplied native run. It returns committed events for that
@@ -252,10 +280,88 @@ service labels to the installation and its direct dependencies. Mounted
 installations have separate AgentRegistry and SessionStore instances. Normal
 agent and session events follow the dependency scope.
 
-Cordis refuses registration of the upstream pre-step, request, request-error,
-assistant-stream and turn-stopping hooks while those lifecycle points are
-unavailable. A required registration blocks activation and rolls back earlier
-mount effects. A later registration raises the same diagnostic to the caller.
+Cordis calls the scoped `agent/pre-step` waterfall after assembling the prompt
+and before refreshing request context. It offers the initial inbox claim on
+the first proposal and the installation's original next-step messages as the
+native run applies them. Dolores supplies the committed inbox event references
+at that boundary, and the worker resolves the original messages in the active
+journal. Desktop and channel steering stays in native context. `next()` offers
+the current runtime-context snapshot when its text changes, including a clear
+marker when the prior snapshot is no longer active. A hook can
+append up to 16 identified text messages with plugin context sources while
+preserving the offered batch exactly. Dolores incorporates the additions as
+request-local context attributed to the installation revision. Prompt receipts
+retain native attempt and hook step numbers, offered steering references,
+context names, byte counts and digests. The combined prompt contribution limit
+is 16 KiB across 64 entries, and the composed request must fit the native model
+allowance. After these checks, the native owner records the projected context
+and confirms its DSH journal flush before starting provider work. Scoped resume
+reconstructs context, source, timestamp and steering order from native receipts.
+Canonical chat and inbox history continue to hold the original inputs. Expected
+hook refusals return bounded reason codes for the native run receipt. Arbitrary
+worker exceptions use the generic transport error.
+
+An automatic retry with the same input batch retains the hook step, decision
+and tool set while refreshing dynamic context. Native attempt numbering and
+budgets continue across the retry. Accepted hook messages project once per
+proposal. Steering applied during retry preparation makes a new proposal.
+`startsRequestSeries: true` is admitted once for that proposal. Native context
+recovery also starts a series when the recovered request passes admission.
+DSH request header and route events project the native model, known capacity,
+output limit and mounted DSH tools. Resume reconstructs those events in the
+same order relative to admitted context and steering. The OpenAI-compatible
+adapter continues to send the complete native request and honor tool pairing.
+Replacement of admitted input remains subject to the native ownership rules.
+Cordis
+refuses registration of the request, request-error, assistant-stream and
+turn-stopping hooks while those lifecycle points are unavailable. A required
+registration blocks activation and rolls back earlier mount effects. A later
+registration raises the same diagnostic to the caller.
+
+The Dolores `agent/compaction-policy` waterfall runs before native automatic
+compaction. It receives the scoped agent, a read-only native capacity estimate,
+provider continuation pressure and a cancellation signal. In-run triggers are
+`pressure` and `context-overflow`. The `history-omission` trigger runs before
+the first request when native fitting leaves out saved turns and automatic
+compaction is enabled. It adds `omittedTurns`, and its capacity describes the
+retained request. `use-native` is the default. `defer` skips the automatic
+summary and its budget reservation. After a provider rejection or at the
+native allowance, deferral produces a saved checkpoint for review. An initial
+history deferral settles the input with an actionable error and preserves the
+saved history and draft. Invalid decisions fail the boundary. Native receipts
+record the trigger, decision, pressures and any omitted turn count.
+
+Pinned DSH `compactIfNeeded` also performs compaction and returns the exact
+surface replacement receipt. Its explicit `compactNow` and `compactRegion`
+methods require idle maintenance or a balanced, pinned range. The Dolores
+policy waterfall governs the decision to invoke native recovery. The upstream
+methods and their surface receipts remain open in HC07.
+
+The admitted primary attempt enters the installation's `llm/stream` waterfall
+with its DSH surface messages and tool declarations. Native history outside
+that surface, credentials and native system guidance stay with Dolores. The
+waterfall's default stream starts the existing native provider attempt on first
+consumption. Middleware can return synthetic text or a finished tool proposal
+without starting the provider. Each attempt still uses a native model-step
+budget slot. Native provider usage comes from the provider result and is
+recorded even if the middleware discards it. A tool proposal reaches the
+ordinary budget, registered-tool checks and approval path only after the entire
+middleware stream finishes successfully. Stop or dependency revocation expires
+the stream capability and cancels its provider source.
+
+Provider tool arguments enter the waterfall as completed calls. Dolores
+supports transformation of the output stream and reports redispatch of the
+same primary request with rewritten input as unsupported. The `agent/pre-step`
+contract governs request context contributions.
+
+`Agent.runMaintenance` claims the idle DSH agent synchronously and then
+requests an immediate native conversation and workspace slot. The callback
+starts only after native admission. Maintenance keeps the DSH status idle,
+and `whenIdle` waits for its settlement. Waking inbox input stays queued until
+the native receipt releases the slot. Stop aborts the callback and settles its
+native record as cancelled. The slot competes with existing native work under
+the ordinary workspace and concurrency limits. Auxiliary model jobs inherit
+that claim and record it as their parent. Settlement or Stop cancels those jobs.
 
 Stopping or changing a provider cancels dependent native work before disposing
 the provider. Native callbacks, model admission and tool dispatch recheck the

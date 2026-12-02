@@ -40,3 +40,32 @@ test('an unconfirmed native write quarantines the domain until reopen', async t 
   assert.equal(reopened.table('rows').get('second'), undefined);
   await reopened.close();
 });
+
+test('explicit migration sends the inspected digest and fences open units', async t => {
+  const root = new Context();
+  t.after(() => root.fiber.dispose());
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const unit = { name: 'fixture', version: 2, tables: ['rows'], hasGlobal: false };
+  const basis = { version: 1, digest: 'sha256:fixture', snapshot: { tables: { rows: { key: 'old' } }, global: null } };
+  const replacement = { tables: { rows: { key: { title: 'old' } } }, global: null };
+  await installNativeStorage(root, { grant: 'fixture', sessionId: 'chat' }, async ({ operation }) => {
+    if (operation.kind === 'inspectMigration') return { value: basis };
+    if (operation.kind === 'load') return { value: basis.snapshot };
+    started.resolve(operation);
+    return pending.promise;
+  });
+  const backend = root.get('storage').backend.get('dolores').kv;
+  const source = await backend.inspectMigration(unit);
+  const open = await backend.open(unit);
+  await assert.rejects(backend.migrate(unit, source, replacement), /Close the DSH unit/);
+  await open.close();
+  const migration = backend.migrate(unit, source, replacement);
+  assert.deepEqual(await started.promise, {
+    kind: 'migrate', fromVersion: 1, expectedDigest: basis.digest, snapshot: replacement,
+  });
+  await assert.rejects(backend.open(unit), /already open/);
+  pending.resolve({ error: { code: 'version-mismatch', message: 'The unit changed.' } });
+  await assert.rejects(migration, error => error.code === 'version-mismatch');
+  await (await backend.open(unit)).close();
+});

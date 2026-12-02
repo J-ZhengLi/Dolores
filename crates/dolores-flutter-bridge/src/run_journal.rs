@@ -17,6 +17,8 @@ pub(super) struct RunCoordinator {
     closed: bool,
     primary: BTreeMap<u64, String>,
     input_runs: BTreeMap<u64, String>,
+    #[cfg(windows)]
+    dsh_runs: BTreeMap<u64, Arc<RunLog>>,
     admission: Arc<crate::run_admission::Admission>,
 }
 impl RunCoordinator {
@@ -25,6 +27,14 @@ impl RunCoordinator {
     }
     pub fn bind_input_run(&mut self, id: u64, run: String) {
         self.input_runs.insert(id, run);
+    }
+    #[cfg(windows)]
+    pub fn bind_dsh_run(&mut self, id: u64, log: Arc<RunLog>) {
+        self.dsh_runs.insert(id, log);
+    }
+    #[cfg(windows)]
+    pub fn dsh_run(&self, id: u64) -> Option<&Arc<RunLog>> {
+        self.dsh_runs.get(&id)
     }
     pub fn steering_run(&self, session: &str) -> Option<&str> {
         let id = self.client_id(session)?;
@@ -83,6 +93,14 @@ impl RunCoordinator {
         self.primary.insert(run.id, scope);
         self.runs.insert(run.id, run);
         Ok(self.admission.clone())
+    }
+    #[cfg(windows)]
+    pub fn reserve_idle_primary(&mut self, run: Run, scope: String) -> Result<(), String> {
+        self.check_primary(run.id, run.thread.as_deref())?;
+        self.admission.insert_idle(run.id, scope.clone())?;
+        self.primary.insert(run.id, scope);
+        self.runs.insert(run.id, run);
+        Ok(())
     }
     pub fn check_primary(&self, id: u64, thread: Option<&str>) -> Result<(), String> {
         if self.closed || self.primary.len() != self.runs.len() {
@@ -143,13 +161,13 @@ impl RunCoordinator {
     }
     pub fn take(&mut self) -> Option<Run> {
         let (id, run) = self.runs.pop_first()?;
-        self.input_runs.remove(&id);
-        self.primary.remove(&id);
-        self.admission.remove(id);
+        self.remove(id);
         Some(run)
     }
     pub fn remove(&mut self, id: u64) {
         self.input_runs.remove(&id);
+        #[cfg(windows)]
+        self.dsh_runs.remove(&id);
         self.runs.remove(&id);
         self.primary.remove(&id);
         self.admission.remove(id);

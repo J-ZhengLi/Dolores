@@ -59,6 +59,41 @@ pub struct ContextCapacity {
     pub pressure_percent: u64,
     pub recovery_available: bool,
 }
+
+impl ContextCapacity {
+    pub fn from_estimate(
+        estimated_tokens: u64,
+        input_allowance: Option<u64>,
+        public_bytes: usize,
+        recovery_available: bool,
+    ) -> Self {
+        Self {
+            estimated_tokens,
+            input_allowance,
+            public_bytes,
+            // Diagnostic byte equivalent of the estimator, not another context window.
+            byte_limit: input_allowance.unwrap_or(0).saturating_mul(4) as usize,
+            pressure_percent: input_allowance
+                .map_or(0, |n| estimated_tokens.saturating_mul(100) / n),
+            recovery_available,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CompactionTrigger {
+    Pressure,
+    ContextOverflow,
+    HistoryOmission,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CompactionPolicy {
+    UseNative,
+    Defer,
+}
 pub fn context_capacity(
     messages: &[AgentMessage],
     tools: &[ToolSpec],
@@ -74,16 +109,12 @@ pub fn context_capacity(
     let public_bytes = serde_json::to_vec(messages)
         .map_err(|_| "Could not count context.")?
         .len();
-    Ok(ContextCapacity {
+    Ok(ContextCapacity::from_estimate(
         estimated_tokens,
         input_allowance,
         public_bytes,
-        // Diagnostic byte equivalent of the shared estimator, not another
-        // context window. Storage/preview bounds must not force model summaries.
-        byte_limit: input_allowance.unwrap_or(0).saturating_mul(4) as usize,
-        pressure_percent: input_allowance.map_or(0, |n| estimated_tokens.saturating_mul(100) / n),
-        recovery_available: recovery,
-    })
+        recovery,
+    ))
 }
 pub fn capacity_notice(c: &ContextCapacity) -> String {
     format!("\nContext capacity status (host estimate, not provider-reported usage): about {}% of the model-input allowance is occupied. Public context {} bytes; estimated input {} tokens, allowance {:?} after output reserve. {} Context capacity, this response's output allowance and cumulative task limits are separate. Preserve decisions and verification evidence; use bounded reads. Do not skip validation, rush unfinished work or declare completion because context is low.",c.pressure_percent.min(100),c.public_bytes,c.estimated_tokens,c.input_allowance,if c.recovery_available{"Safe-boundary compaction is available and can continue the task; it does not reset task budgets."}else{"At a context checkpoint, saved work remains for explicit recovery."})

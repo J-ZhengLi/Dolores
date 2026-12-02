@@ -948,7 +948,16 @@ impl Engine {
                     route,
                     guard: dispatch_guard.clone(),
                     model: model.clone(),
+                    max_tokens: settings.and_then(|settings| settings.max_output_tokens),
+                    context_window: provider.context_window_tokens(),
+                    provider: provider.clone(),
+                    settings: settings.unwrap_or_default(),
+                    children: cancel.child_token(),
+                    budget: Default::default(),
                     uncertain_tool: Default::default(),
+                    prepared_context: Default::default(),
+                    last_request: Default::default(),
+                    primary: Default::default(),
                 })
                 .map_err(|_| "DSH prompt already has a native owner.")?;
         }
@@ -1078,6 +1087,10 @@ impl Engine {
             scope,
         )?;
         active.bind_input_run(id, run_id.clone());
+        #[cfg(windows)]
+        if log.dsh_prompt.get().is_some() {
+            active.bind_dsh_run(id, log.clone());
+        }
         let memory_maintenance = self.memory_maintenance.clone();
         if let Some(child) = &delegation {
             self.child_runs
@@ -1096,6 +1109,8 @@ impl Engine {
         );
         preparing.lease = None;
         self.runtime.spawn(async move {
+            #[cfg(windows)]
+            let _dsh_children_on_exit = log.dsh_prompt.get().map(|binding| binding.children.clone().drop_guard());
             let _worktree_pins=worktree_pins;
             let mut command_lifetime=command_sessions::Lifetime {live:command_owner.clone(),armed:true};
             let observer_stop=CancellationToken::new();
@@ -1648,6 +1663,43 @@ pub(super) async fn execute(
     );
     let omitted = uncovered.saturating_sub((context.len().saturating_sub(2) / 2) as u64);
     if omitted > 0 && store.auto_compact(&session)? {
+        if compacted {
+            return Err("Compaction preserved a valid summary but this window still omits history. Review Session summary, shorten context or increase the model window before sending again.".into());
+        }
+        #[cfg(windows)]
+        if let Some(prompt) = &dsh_prompt {
+            use dolores_core::context_recovery::{
+                CompactionPolicy, CompactionTrigger, ContextCapacity,
+            };
+            let allowance = dolores_core::input_token_allowance(
+                Some(
+                    provider
+                        .context_window_tokens()
+                        .unwrap_or(dolores_core::DEFAULT_CONTEXT_WINDOW_TOKENS),
+                ),
+                settings.unwrap_or_default(),
+            )?;
+            let capacity = ContextCapacity::from_estimate(
+                tokens.input_tokens,
+                allowance,
+                serde_json::to_vec(&context)
+                    .map_err(|_| "Could not count context.")?
+                    .len(),
+                compaction_provider.is_some() && task.model_limit() >= 3,
+            );
+            let policy = prompt
+                .offer_compaction(
+                    CompactionTrigger::HistoryOmission,
+                    &capacity,
+                    provider.continuation_pressure_percent(),
+                    Some(omitted),
+                    cancel.clone(),
+                )
+                .await?;
+            if policy == CompactionPolicy::Defer {
+                return Err("The plugin deferred automatic compaction of saved history. Your history and draft remain. Review Session summary or choose a larger model window before retrying.".into());
+            }
+        }
         if let Some(hooks) = &hooks {
             hooks
                 .fire(
@@ -1657,9 +1709,6 @@ pub(super) async fn execute(
                     cancel.clone(),
                 )
                 .await?;
-        }
-        if compacted {
-            return Err("Compaction preserved a valid summary but this window still omits history. Review Session summary, shorten context or increase the model window before sending again.".into());
         }
         if task.model_limit() < 3 {
             return Err("Automatic compaction needs one summary call and at least two remaining model calls. Increase Task limits or use Session summary manually.".into());
@@ -1728,6 +1777,9 @@ pub(super) async fn execute(
         if cancel.is_cancelled() {
             return Err(stopped());
         }
+        if let Some(prompt) = step_prompt {
+            prompt.check()?;
+        }
         let saved_summary = store.save_session_summary(&session, &batch, &text, &model)?;
         forward(
             output,
@@ -1789,8 +1841,19 @@ pub(super) async fn execute(
     }
     let (context, tokens) = match step_prompt.filter(|_| tools.is_empty()) {
         Some(prompt) => {
+            #[cfg(windows)]
+            if let Some(binding) = log.as_ref().and_then(|log| log.dsh_prompt.get()) {
+                let budget = Arc::new(dolores_core::SharedTaskBudget::new(task));
+                if !budget.reserve_model(false) {
+                    return Err("The native model budget is unavailable.".into());
+                }
+                binding
+                    .budget
+                    .set(budget)
+                    .map_err(|_| "The DSH run budget is already bound.")?;
+            }
             let mut context = context;
-            let contribution = prompt.prepare(1, cancel.clone()).await?;
+            let contribution = prompt.prepare(1, 1, &[], false, cancel.clone()).await?;
             if !contribution.tools.is_empty() {
                 return Err("DSH tool registration requires a native tool run.".into());
             }
@@ -1855,6 +1918,13 @@ pub(super) async fn execute(
         } else {
             dolores_core::SharedTaskBudget::new(task)
         });
+        #[cfg(windows)]
+        if let Some(binding) = log.as_ref().and_then(|log| log.dsh_prompt.get()) {
+            binding
+                .budget
+                .set(shared.clone())
+                .map_err(|_| "The DSH run budget is already bound.")?;
+        }
         let approval: Arc<dyn dolores_core::ToolApproval> = if let Some(hooks) = &hooks {
             tools = tools
                 .into_iter()
@@ -2115,10 +2185,48 @@ pub(super) async fn execute(
     // queue. Bound streaming AND delivery, excluding history reads and commit.
     let streaming = async {
         if let Some(prompt) = step_prompt {
-            prompt.check()?;
+            prompt.admit(1, cancel.clone()).await?;
         }
         let (sender, mut receiver) = mpsc::channel(32);
-        let request = stream_chat_reply(provider.as_ref(), context, sender, cancel.clone());
+        let request = async {
+            let Some(prompt) = step_prompt else {
+                return stream_chat_reply(provider.as_ref(), context, sender, cancel.clone()).await;
+            };
+            let provider = provider.as_ref();
+            let turn = prompt
+                .model_turn(
+                    1,
+                    Box::new(|text, cancel| {
+                        Box::pin(async move {
+                            let reply = stream_chat_reply(provider, context, text, cancel).await?;
+                            Ok(dolores_core::AgentTurn {
+                                content: reply.answer,
+                                calls: vec![],
+                                usage: reply.usage,
+                                output_limit: reply.output_limit,
+                            })
+                        })
+                    }),
+                    sender,
+                    cancel.clone(),
+                )
+                .await?;
+            if !turn.calls.is_empty() {
+                return Err("This conversation does not admit tool proposals.".into());
+            }
+            if turn.content.trim().is_empty() && !turn.output_limit {
+                return Err("The model returned no text.".into());
+            }
+            Ok(dolores_core::Reply {
+                answer: if turn.content.trim().is_empty() {
+                    "The model reached its output limit before producing visible text.".into()
+                } else {
+                    turn.content
+                },
+                usage: turn.usage,
+                output_limit: turn.output_limit,
+            })
+        };
         tokio::pin!(request);
         let answer = loop {
             tokio::select! {

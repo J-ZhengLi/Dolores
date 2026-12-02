@@ -68,7 +68,8 @@ try {
       await installNativeLlm(ctx, authority, (args, signal) => native('native.model.request', args, signal));
       await installSessionQuery(ctx, authority, (args, signal) => native('native.session.read', args, signal));
     }
-    const services = await installNativeFactory(ctx, nativeAgent, await installToolPipeline(ctx));
+    const services = await installNativeFactory(ctx, nativeAgent, await installToolPipeline(ctx),
+      (args, signal) => native('native.model.primary', args, signal));
     if (channel) {
       const lifetime = new AbortController();
       ctx.effect(() => () => lifetime.abort());
@@ -107,7 +108,8 @@ try {
       protocol: LIMITS.protocol, schema: LIMITS.schema,
       hostVersion: process.versions.node,
       baselineDigest: 'sha256:' + createHash('sha256').update(baseline).digest('hex'),
-      capabilities: ['host.describe', 'host.mount', 'host.unmount', 'host.prompt', 'host.tool',
+      capabilities: ['host.describe', 'host.mount', 'host.unmount', 'host.prompt', 'host.prompt.admit', 'host.tool',
+        'host.compaction.policy', 'host.model.stream',
         'host.channel.deliver', 'host.channel.status', 'host.channel.target'],
       limits: {
         frameBytes: LIMITS.frameBytes, eventBytes: LIMITS.eventBytes,
@@ -118,6 +120,9 @@ try {
       ['host.mount', bundles.mount],
       ['host.unmount', bundles.unmount],
       ['host.prompt', bundles.prompt],
+      ['host.prompt.admit', bundles.admit],
+      ['host.compaction.policy', bundles.compactionPolicy],
+      ['host.model.stream', bundles.modelStream],
       ['host.tool', bundles.tool],
       ['host.channel.deliver', bundles.deliver],
       ['host.channel.status', bundles.channelStatus],

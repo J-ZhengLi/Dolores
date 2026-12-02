@@ -39,6 +39,19 @@ fn reasoning_continuation_uses_memory_pressure_instead_of_a_sixteen_call_ceiling
         )
         .unwrap();
     assert!(provider.continuation_pressure_percent() >= 80);
+    let child_settings = RequestSettings {
+        max_output_tokens: Some(48),
+        timeout_seconds: 30,
+        ..provider.settings
+    };
+    let child = provider.with_generation_settings(child_settings).unwrap();
+    assert_eq!(child.request_settings(), Some(child_settings));
+    assert_eq!(
+        child.context_window_tokens(),
+        provider.context_window_tokens()
+    );
+    assert_eq!(child.continuation_pressure_percent(), 0);
+    assert!(provider.continuation_pressure_percent() >= 80);
     let mut large_window = provider.clone();
     large_window.context_window = Some(500000);
     assert!(

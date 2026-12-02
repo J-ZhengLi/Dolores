@@ -377,28 +377,62 @@ fn desktop_routes_dsh_tools_through_native_approval_and_durability() {
     use dolores_core::{
         PermissionMode, PermissionPolicy, SessionStore, SessionWorkspace, SkillScope, ToolCall,
     };
+    use std::sync::atomic::Ordering::SeqCst;
     use std::sync::Arc;
 
     let (mut engine, store, provider, profile) = crate::conversation_tests::fixture();
     engine.dsh_runtime = Some(PathBuf::from(
         std::env::var_os("DOLORES_DSH_TEST_RUNTIME").expect("Select a staged DSH runtime."),
     ));
+    let generation = dolores_core::RequestSettings {
+        max_output_tokens: Some(48),
+        timeout_seconds: 60,
+        ..Default::default()
+    };
+    store.save_request_settings(&generation).unwrap();
+    *provider.settings.lock().unwrap() = generation;
+    *provider.usage.lock().unwrap() = Some(dolores_core::TokenUsage {
+        input_tokens: Some(6),
+        output_tokens: Some(2),
+        ..Default::default()
+    });
     store
         .create_workspace_session("review", &SessionWorkspace::default())
         .unwrap();
     store
-        .create_workspace_session("allowed", &steering_workspace(profile.path()))
+        .create_workspace_session("synthetic-review", &SessionWorkspace::default())
         .unwrap();
-    engine
-        .set_permissions(
-            "allowed",
+    store
+        .create_workspace_session("maintenance-budget", &SessionWorkspace::default())
+        .unwrap();
+    store
+        .save_scoped_settings(
+            dolores_core::SettingsScope::Thread,
+            "maintenance-budget",
             0,
-            PermissionPolicy {
-                mode: PermissionMode::FullAccess,
+            &dolores_core::SettingsPatch {
+                task: Some(dolores_core::TaskBudget {
+                    model_calls: Some(2),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
         )
         .unwrap();
+    let workspace = steering_workspace(profile.path());
+    for chat in ["allowed", "synthetic-allowed", "partial-failed", "retry"] {
+        store.create_workspace_session(chat, &workspace).unwrap();
+        engine
+            .set_permissions(
+                chat,
+                0,
+                PermissionPolicy {
+                    mode: PermissionMode::FullAccess,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
 
     let marker = profile.path().join("fixture-tool-executed.txt");
     let directory = profile.path().join("standalone");
@@ -422,7 +456,7 @@ fn desktop_routes_dsh_tools_through_native_approval_and_durability() {
 import { appendFileSync } from 'node:fs';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { appendPluginRecord } from '@deepseek-ai/dsh-session';
-export const inject = ['agents', 'tools', 'storage'];
+export const inject = ['agents', 'tools', 'storage', 'llm'];
 export async function apply(ctx) {
   const marker = FIXTURE_MARKER;
   const unit = await ctx.storage.backend.get('dolores').kv.open({
@@ -443,7 +477,59 @@ export async function apply(ctx) {
       return 'Echo: ' + text;
     },
   }), { when: ({ modelSelection }) => modelSelection.model === 'fixture' });
+  let syntheticAttempts = 0;
+  ctx.on('llm/stream', (request, next) => {
+    const { sessionId } = request;
+    if (!sessionId?.startsWith('synthetic-') && sessionId !== 'partial-failed') return next();
+    return (async function* () {
+      if (++syntheticAttempts > 1) {
+        yield { type: 'block-start', index: 0, blockType: 'text' };
+        yield { type: 'text-delta', index: 0, text: 'Synthetic reply.' };
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: 'Synthetic reply.' } };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+        return;
+      }
+      if (!request.tools.some(tool => tool.name === 'fixture_echo')
+          || !request.messages.some(message => message.id === 'invoke-tool' && message.source.kind === 'user')) {
+        throw new Error('Missing scoped tool declaration or accepted input.');
+      }
+      const call = { type: 'tool-call', id: 'synthetic-fixture', name: 'fixture_echo', arguments: '{"text":"synthetic"}' };
+      yield { type: 'block-start', index: 0, blockType: 'tool-call' };
+      yield { type: 'block-end', index: 0, block: call };
+      if (sessionId === 'partial-failed') {
+        yield { type: 'block-start', index: 1, blockType: 'tool-call' };
+        yield { type: 'tool-call-delta', index: 1, id: 'unfinished', name: 'fixture_echo', argumentsDelta: '{' };
+        throw new Error('Fixture stream failed with a partial tool.');
+      }
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+    })();
+  });
   const handle = await ctx.agents.create({});
+  if (['review', 'maintenance-budget'].includes(handle.agent.id)) {
+    const summarize = async signal => {
+      let finish;
+      for await (const chunk of ctx.llm.stream({
+        provider: 'dolores', model: 'fixture', purpose: 'compaction', signal,
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'Summarize the maintenance fixture.' }] }],
+      })) {
+        if (chunk.type === 'finish') finish = chunk.reason;
+      }
+      return finish;
+    };
+    const maintenance = handle.agent.runMaintenance(async signal => {
+      const first = await summarize(signal);
+      signal.throwIfAborted();
+      if (first?.kind !== 'stop') throw new Error('Maintenance model request failed.');
+      if (handle.agent.id === 'maintenance-budget') {
+        const second = await summarize(signal);
+        if (second?.kind !== 'error' || !second.failure?.message?.includes('auxiliary allowance')) {
+          throw new Error('Maintenance auxiliary budget was not enforced.');
+        }
+      }
+    });
+    void maintenance.catch(() => {});
+    if (handle.agent.id === 'maintenance-budget') return;
+  }
   handle.agent.followup({ id: 'invoke-tool', role: 'user', source: { kind: 'user' },
     content: [{ type: 'text', text: 'Exercise a fixture tool.' }] });
 }
@@ -457,12 +543,29 @@ export async function apply(ctx) {
     plugin.active_digest = Some(plugin.versions[0].snapshot.digest.clone());
     store.save_plugin_installation(&plugin, None).unwrap();
     let engine = Arc::new(engine);
-    for chat in ["review", "allowed"] {
-        *provider.tool.lock().unwrap() = Some(ToolCall {
-            id: "tool-fixture".into(),
-            name: "dsh_fixture_echo".into(),
-            arguments: r#"{"text":"portable"}"#.into(),
-        });
+    for chat in [
+        "review",
+        "maintenance-budget",
+        "synthetic-review",
+        "allowed",
+        "synthetic-allowed",
+        "partial-failed",
+        "retry",
+    ] {
+        let uses_provider = matches!(chat, "review" | "allowed" | "retry");
+        if uses_provider {
+            *provider.tool.lock().unwrap() = Some(ToolCall {
+                id: "tool-fixture".into(),
+                name: "dsh_fixture_echo".into(),
+                arguments: r#"{"text":"portable"}"#.into(),
+            });
+        }
+        if chat == "retry" {
+            provider.retry_tool_turn_once.store(true, SeqCst);
+        }
+        if chat == "review" {
+            provider.waiting.store(true, SeqCst);
+        }
         let command = |request| {
             engine.call_with_dsh(Command::PluginBundles {
                 session: chat.into(),
@@ -477,6 +580,90 @@ export async function apply(ctx) {
         .unwrap();
         let source = format!("plugin:{}:{chat}", plugin.id);
         let deadline = Instant::now() + Duration::from_secs(8);
+        if chat == "review" {
+            let (maintenance, child) = loop {
+                let runs = store.runs(chat).unwrap();
+                if let Some(run) = runs.iter().find(|run| {
+                    run.state == dolores_core::RunState::Running
+                        && run.input.starts_with("DSH maintenance")
+                }) {
+                    if let Some(child) = runs.iter().find(|child| {
+                        child.state == dolores_core::RunState::Running
+                            && child.parent_run.as_deref() == Some(run.id.as_str())
+                    }) {
+                        break (run.clone(), child.clone());
+                    }
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "Native maintenance model job did not start."
+                );
+                std::thread::sleep(Duration::from_millis(15));
+            };
+            assert!(store
+                .conversation_receipt(&source, "invoke-tool")
+                .unwrap()
+                .is_none());
+            let client = {
+                let active = engine.active.lock().unwrap();
+                assert!(active.check_primary(u64::MAX, Some(chat)).is_err());
+                active.client_id(chat).unwrap()
+            };
+            engine.call(Command::Cancel { id: client }).unwrap();
+            loop {
+                let runs = store.runs(chat).unwrap();
+                if [&maintenance.id, &child.id].into_iter().all(|id| {
+                    runs.iter()
+                        .any(|run| &run.id == id && run.state == dolores_core::RunState::Cancelled)
+                }) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "Native maintenance did not settle on Stop."
+                );
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            provider.waiting.store(false, SeqCst);
+        }
+        if chat == "maintenance-budget" {
+            let runs = loop {
+                let runs = store.runs(chat).unwrap();
+                if runs
+                    .iter()
+                    .any(|run| run.input.starts_with("DSH maintenance") && run.state.terminal())
+                {
+                    break runs;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "Maintenance budget fixture did not settle."
+                );
+                std::thread::sleep(Duration::from_millis(15));
+            };
+            assert_eq!(runs.len(), 2);
+            let maintenance = runs.iter().find(|run| run.parent_run.is_none()).unwrap();
+            assert_eq!(maintenance.state, dolores_core::RunState::Completed);
+            let child = runs
+                .iter()
+                .find(|run| run.parent_run.as_deref() == Some(maintenance.id.as_str()))
+                .unwrap();
+            assert_eq!(child.state, dolores_core::RunState::Completed);
+            let events = store.run_events(chat, &child.id).unwrap();
+            assert_eq!(events[0].data["purpose"], "compaction");
+            assert_eq!(events[1].data["usage"]["inputTokens"], 6);
+            assert!(store
+                .messages_page(chat, None, false, 2)
+                .unwrap()
+                .items
+                .is_empty());
+            command(Request::StopServices {
+                id: plugin.id.clone(),
+                revision: plugin.revision,
+            })
+            .unwrap();
+            continue;
+        }
         let finished = loop {
             if let Some(receipt) = store.conversation_receipt(&source, "invoke-tool").unwrap() {
                 if receipt.outcome.is_some() {
@@ -493,13 +680,40 @@ export async function apply(ctx) {
         };
         assert_eq!(
             finished.state,
-            dolores_core::conversation::InputState::Completed,
+            if chat == "partial-failed" {
+                dolores_core::conversation::InputState::Failed
+            } else {
+                dolores_core::conversation::InputState::Completed
+            },
             "{finished:?}"
         );
         let events = store
             .run_events(chat, &finished.lease.execution.run)
             .unwrap();
-        if chat == "review" {
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.kind == "dshPrimaryProviderStarted")
+                .count(),
+            if chat == "retry" {
+                3
+            } else if uses_provider {
+                2
+            } else {
+                0
+            }
+        );
+        if chat == "partial-failed" {
+            assert!(!events.iter().any(|event| event.kind == "toolIntent"));
+            assert!(finished.outcome.as_ref().unwrap()["error"]
+                .as_str()
+                .unwrap()
+                .contains("DSH stream middleware failed"));
+            assert_eq!(
+                std::fs::read_to_string(&marker).unwrap(),
+                "portable\nsynthetic\n"
+            );
+        } else if chat.ends_with("review") {
             assert!(!marker.exists());
             assert!(events
                 .iter()
@@ -515,8 +729,36 @@ export async function apply(ctx) {
                 .find(|event| event.kind == "toolResult")
                 .unwrap();
             assert!(intent.sequence < result.sequence);
-            assert_eq!(result.data["content"], "Echo: portable");
-            assert_eq!(std::fs::read_to_string(&marker).unwrap(), "portable\n");
+            let expected = if uses_provider {
+                "portable"
+            } else {
+                "synthetic"
+            };
+            assert_eq!(result.data["content"], format!("Echo: {expected}"));
+            assert_eq!(
+                std::fs::read_to_string(&marker).unwrap(),
+                match chat {
+                    "allowed" => "portable\n",
+                    "retry" => "portable\nsynthetic\nportable\n",
+                    _ => "portable\nsynthetic\n",
+                }
+            );
+            if chat == "retry" {
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|event| event.kind == "modelRetry")
+                        .count(),
+                    1
+                );
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|event| event.kind == "toolIntent")
+                        .count(),
+                    1
+                );
+            }
             let snapshot = store
                 .plugin_state(
                     &dolores_core::plugin_state::Owner {
@@ -536,7 +778,7 @@ export async function apply(ctx) {
                     dolores_core::plugin_state::Operation::Load,
                 )
                 .unwrap();
-            assert_eq!(snapshot["tables"]["results"]["result"], "portable");
+            assert_eq!(snapshot["tables"]["results"]["result"], expected);
         }
         command(Request::StopServices {
             id: plugin.id.clone(),
@@ -544,7 +786,7 @@ export async function apply(ctx) {
         })
         .unwrap();
     }
-    assert_eq!(provider.specs.lock().unwrap().len(), 4);
+    assert_eq!(provider.specs.lock().unwrap().len(), 7);
     assert!(provider
         .specs
         .lock()
@@ -590,7 +832,7 @@ fn dsh_domains_retain_state_across_worker_crash_and_isolate_installations() {
 import { appendFileSync } from 'node:fs';
 import { z } from 'zod';
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain';
-export const inject = ['storageDomain'];
+export const inject = ['storageDomain', 'storage'];
 export async function apply(ctx) {
   const marker = FIXTURE_MARKER;
   const name = FIXTURE_NAME;
@@ -613,6 +855,24 @@ export async function apply(ctx) {
       throw Error('Native storage did not reopen the committed domain.');
     }
     if (await items.deleteMany(['__proto__', 'missing']) !== 1) throw Error('Batch delete changed shape.');
+    await domain.close();
+    const backend = ctx.storage.backend.get('dolores').kv;
+    const target = { name: 'fixture', version: 2, tables: ['items'], hasGlobal: true };
+    const source = await backend.inspectMigration(target);
+    try {
+      await backend.migrate(target, source, { tables: { wrong: {} }, global: 2 });
+      throw Error('Migration should have rejected the wrong table.');
+    } catch (error) {
+      if (error.code !== 'malformed-medium') throw error;
+    }
+    if ((await backend.inspectMigration(target)).digest !== source.digest) throw Error('Failed migration changed state.');
+    await backend.migrate(target, source, { tables: { items: { one: { title: 'migrated' } } }, global: 3 });
+    const updated = await backend.open(target);
+    if ((await updated.loadAll()).tables.items.one.title !== 'migrated') throw Error('Migration was not durable.');
+    await updated.close();
+    const prior = await backend.open({ ...target, version: 1 });
+    if ((await prior.loadAll()).tables.items.one !== 'retained') throw Error('Rollback format was not retained.');
+    await prior.close();
     ctx.on('domain/changed', event => {
       appendFileSync(marker, 'unexpected change from another installation\n');
     });
@@ -1582,6 +1842,7 @@ export function apply(ctx, { marker }) {
   ctx.on('system-prompt/assemble', () => { throw new Error('Prompt assembly leaked to another mount.'); });
   ctx.on('agent/pre-step', () => { throw new Error('Pre-step leaked to another mount.'); });
   ctx.on('agent/compaction-policy', () => { throw new Error('Compaction policy leaked to another mount.'); });
+  ctx.on('llm/stream', () => { throw new Error('Model stream leaked to another mount.'); });
   ctx.effect(() => {
     if (ctx.agents.list().length) appendFileSync(marker, 'unexpected agent\n');
   });
@@ -1957,6 +2218,139 @@ export function apply(ctx, { marker }) {
     assert!(std::fs::read_to_string(marker)
         .unwrap()
         .ends_with("disposed unrelated\n"));
+}
+
+#[test]
+#[ignore = "explicit pinned Node executable and staged DSH runtime required"]
+fn dsh_policy_can_defer_initial_history_compaction_without_model_work() {
+    use crate::{
+        plugin_bundles::{cache::Cache, host::Request},
+        Command,
+    };
+    use dolores_core::{conversation::InputState, SessionStore, SkillScope};
+    use std::sync::{atomic::Ordering::SeqCst, Arc};
+
+    let (mut engine, store, provider, profile) = crate::conversation_tests::fixture();
+    engine.dsh_runtime = Some(PathBuf::from(
+        std::env::var_os("DOLORES_DSH_TEST_RUNTIME").expect("Select a staged DSH runtime."),
+    ));
+    let session = "history-policy";
+    store
+        .create_workspace_session(session, &steering_workspace(profile.path()))
+        .unwrap();
+    let old_text = "Historical source text. ".repeat(600);
+    for index in 0..24 {
+        store
+            .commit_turn(session, &format!("Source {index}. {old_text}"), &old_text)
+            .unwrap();
+    }
+    store.set_auto_compact(session, true).unwrap();
+    store.save_draft(session, "Keep this draft.").unwrap();
+    let history = store.messages(session).unwrap();
+    assert_eq!(history.len(), 48);
+
+    let cache = Cache::open(profile.path()).unwrap();
+    let source = bundle_fixture(
+        &profile.path().join("policy"),
+        ["- insert: [{id: 'service', name: 'example-fixture'}]", "[]"],
+    );
+    std::fs::write(
+        source.join("index.js"),
+        r#"
+export const inject = ['agents'];
+export async function apply(ctx) {
+  let offers = 0;
+  const handle = await ctx.agents.create({ setup(agentCtx) {
+    agentCtx.on('agent/compaction-policy', ({ agent, trigger, capacity, omittedTurns, signal }) => {
+      signal.throwIfAborted();
+      if (agent.ctx !== agentCtx || trigger !== 'history-omission' || !capacity.recoveryAvailable
+          || !Object.isFrozen(capacity) || !(omittedTurns > 0 && omittedTurns < 24)) {
+        throw new Error('Unexpected initial history compaction offer.');
+      }
+      return ++offers === 1 ? 'defer' : 'invalid';
+    });
+  } });
+  for (const id of ['history-defer', 'history-invalid']) {
+    handle.agent.followup({ id, role: 'user', source: { kind: 'user' },
+      content: [{ type: 'text', text: 'Read the saved history.' }] });
+    await handle.agent.whenIdle();
+  }
+}
+"#,
+    )
+    .unwrap();
+    let mut installation = installed_dsh(&cache, &source);
+    installation.revision = 1;
+    installation.enabled = true;
+    installation.active_digest = Some(installation.versions[0].snapshot.digest.clone());
+    store.save_plugin_installation(&installation, None).unwrap();
+    let engine = Arc::new(engine);
+    let service = |request| {
+        engine
+            .call_with_dsh(Command::PluginBundles {
+                session: session.into(),
+                scope: SkillScope::Global,
+                request,
+            })
+            .unwrap()
+    };
+    service(Request::StartServices {
+        id: installation.id.clone(),
+        revision: 1,
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let view = service(Request::ServiceStatus {
+            id: installation.id.clone(),
+            revision: 1,
+        });
+        if view["state"] != "starting" {
+            assert_eq!(view["state"], "running", "{view}");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Initial compaction fixture timed out."
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let source = format!("plugin:{}:{session}", installation.id);
+    for (message, error) in [
+        (
+            "history-defer",
+            "plugin deferred automatic compaction of saved history",
+        ),
+        ("history-invalid", "Choose use-native or defer"),
+    ] {
+        let receipt = store
+            .conversation_receipt(&source, message)
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.state, InputState::Failed);
+        let outcome = receipt.outcome.unwrap();
+        assert!(
+            outcome["error"].as_str().unwrap().contains(error),
+            "{outcome}"
+        );
+        let events = store
+            .run_events(session, &receipt.lease.execution.run)
+            .unwrap();
+        assert!(!events.iter().any(|event| event.kind == "compacting"));
+        if message == "history-defer" {
+            let policy = events
+                .iter()
+                .find(|event| event.kind == "dshCompactionPolicy")
+                .unwrap();
+            assert_eq!(policy.data["trigger"], "history-omission");
+            assert_eq!(policy.data["policy"], "defer");
+            assert!(policy.data["omittedTurns"].as_u64().unwrap() > 0);
+        }
+    }
+    assert_eq!(provider.calls.load(SeqCst), 0);
+    assert!(store.session_summary(session).unwrap().is_none());
+    assert_eq!(json!(store.messages(session).unwrap()), json!(history));
+    assert_eq!(store.saved_draft(session).unwrap(), "Keep this draft.");
+    engine.call_with_dsh(Command::Shutdown).unwrap();
 }
 
 #[test]

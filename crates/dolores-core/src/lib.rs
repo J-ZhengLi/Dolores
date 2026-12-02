@@ -346,6 +346,14 @@ pub trait ModelProvider: Send + Sync {
     fn with_model(&self, _: &str) -> Result<std::sync::Arc<dyn ModelProvider>, String> {
         Err("This provider does not support switching models.".into())
     }
+    /// Rebind settings to the same selected route and credentials for a child
+    /// generation job. The child gets its own protocol continuation state.
+    fn with_generation_settings(
+        &self,
+        _: RequestSettings,
+    ) -> Result<std::sync::Arc<dyn ModelProvider>, String> {
+        Err("This provider cannot apply bounded child generation settings.".into())
+    }
     async fn stream(
         &self,
         messages: Vec<Message>,

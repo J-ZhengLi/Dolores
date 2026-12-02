@@ -133,9 +133,10 @@ test('an installation-owned factory can flush an accepted turn through its scope
   assert.ok(calls.includes('turn'));
 });
 
-test('tool event flush failure fences the owning step and refuses subsequent effects', async t => {
+test('a retry reuses the admitted step and an event flush failure fences its tools', async t => {
   let effects = 0;
   let flushed = 0;
+  const steps = [];
   const finished = Promise.withResolvers();
   const { root, service, plan } = setup(t, {
     manifest: {
@@ -161,9 +162,29 @@ test('tool event flush failure fences the owning step and refuses subsequent eff
           return { next: payload.events.at(-1).seq + 1 };
         }
         if (method === 'status') {
-          const route = { ...payload, installation: plan.installation, revision: plan.revision, run: 'run', model: 'fixture' };
+          const route = { ...payload, installation: plan.installation, revision: plan.revision, run: 'run', model: 'fixture', number: 1, stepNumber: 1 };
+          const policy = { ...route, trigger: 'pressure', capacity: { recoveryAvailable: true }, protocolPressure: 80 };
+          assert.equal(await service.compactionPolicy(policy, signal()), 'use-native');
+          assert.equal(await service.compactionPolicy({ ...policy, trigger: 'context-overflow' }, signal()), null);
+          await assert.rejects(service.compactionPolicy({ ...policy, run: 'other-run' }, signal()), /another native run/);
+          await assert.rejects(service.prompt({ ...route, steeringInputs: [{ message: 'missing', event: 0 }] }, signal()),
+            /steering does not match the DSH inbox event/);
           const assembly = await service.prompt(route, signal());
           assert.equal(assembly.tools[0].name, 'fixture_echo');
+          assert.equal(assembly.startsSeries, true);
+          await assert.rejects(service.admit(route, signal()), /does not match the prepared request series/);
+          assert.equal(await service.admit({ ...route, request: { model: 'fixture', startsSeries: true } }, signal()), true);
+          await assert.rejects(service.admit(route, signal()), /no pending context admission/);
+          const retry = await service.prompt({ ...route, number: 2 }, signal());
+          assert.equal(retry.step, assembly.step);
+          assert.deepEqual(retry.tools, assembly.tools);
+          assert.notDeepEqual(retry.contexts, assembly.contexts);
+          assert.equal(retry.startsSeries, false);
+          assert.equal(await service.admit({ ...route, number: 2 }, signal()), true);
+          const recovered = await service.prompt({ ...route, number: 3, afterCompaction: true }, signal());
+          assert.equal(recovered.startsSeries, true);
+          assert.equal(await service.admit({ ...route, number: 3,
+            request: { model: 'fixture', startsSeries: true } }, signal()), true);
           const call = { ...route, step: assembly.step, call: { id: 'one', name: 'fixture_echo', arguments: '{}' } };
           await assert.rejects(service.tool({ ...call, run: 'other-run' }, signal()), /another native run/);
           await assert.rejects(service.tool(call, signal()), /evidence flush refused/);
@@ -177,8 +198,10 @@ test('tool event flush failure fences the owning step and refuses subsequent eff
     files: { 'index.js': `
       import { defineTool } from '@deepseek-ai/dsh-tools';
       import { appendPluginRecord } from '@deepseek-ai/dsh-session';
-      export const inject = ['agents', 'tools'];
+      export const inject = ['agents', 'tools', 'systemPrompt'];
       export async function apply(ctx) {
+        let refreshes = 0;
+        ctx.systemPrompt.context({ name: 'test', order: 0, text: () => 'Refresh ' + ++refreshes });
         ctx.tools.register(defineTool({
           name: 'fixture_echo', description: 'Write a fixture event.',
           parameters: {},
@@ -191,18 +214,28 @@ test('tool event flush failure fences the owning step and refuses subsequent eff
         }));
         const { agent } = await ctx.agents.create({});
         agent.ctx.on('agent/error', event => ctx.emit('test/failure', event.error));
+        agent.ctx.on('agent/compaction-policy', ({ trigger }, next) =>
+          trigger === 'pressure' ? next() : { checkpoint: 'Unsupported policy' });
+        agent.ctx.on('agent/pre-step', async ({ step }, next) => {
+          ctx.emit('test/pre-step', step);
+          return { ...await next(), startsRequestSeries: true };
+        });
         agent.followup({ id: 'input', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'fixture' }] });
         await agent.whenIdle();
       }
     ` },
   });
   root.on('test/effect', () => effects++);
+  root.on('test/pre-step', step => steps.push(step));
   root.on('test/failure', error => finished.reject(error));
   plan.rows.length = 1;
   plan.authority = { grant: 'fixture', sessionId: 'fixture' };
-  const [mounted] = await Promise.all([service.mount(plan, signal()), finished.promise]);
-  assert.equal(mounted.status, 'mounted');
+  await Promise.all([
+    service.mount(plan, signal()).then(result => assert.equal(result.status, 'mounted', JSON.stringify(result))),
+    finished.promise,
+  ]);
   assert.equal(effects, 1);
+  assert.deepEqual(steps, [1]);
   assert.equal(flushed, 2);
 });
 

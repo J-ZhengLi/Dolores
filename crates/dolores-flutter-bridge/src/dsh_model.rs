@@ -2,7 +2,7 @@
 use crate::{permissions::PermissionGuard, run_journal::RunLog, Engine, Run};
 use dolores_core::{
     AgentMessage, AgentTurn, Message, ModelProvider, RequestSettings, Role, RunSnapshot, RunState,
-    ToolSpec,
+    SharedTaskBudget, ToolSpec,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -22,6 +22,7 @@ pub(super) struct Request {
     pub grant: String,
     pub session_id: String,
     pub run: Option<crate::dsh_agent::ScopedRun>,
+    pub maintenance: Option<String>,
     pub request: Operation,
 }
 
@@ -72,6 +73,101 @@ pub(super) struct Job {
     outcome: watch::Receiver<Option<Value>>,
 }
 
+#[derive(Clone)]
+pub(super) struct Generation {
+    pub model: String,
+    pub settings: RequestSettings,
+    window: u32,
+    provider: Arc<dyn ModelProvider>,
+}
+
+impl Generation {
+    pub fn pin(
+        engine: &Engine,
+        effective: &dolores_core::EffectiveSettings,
+    ) -> Result<Self, String> {
+        let settings = bounded_settings(effective.request, None);
+        let model = engine.store.preferences()?.model;
+        let connection = engine
+            .connection
+            .lock()
+            .map_err(|_| "Model connection unavailable.")?;
+        if model.is_empty() || connection.provider.is_none() {
+            return Err(
+                "Reconnect the selected Dolores model before requesting DSH generation.".into(),
+            );
+        }
+        let provider = connection.foreground_provider(settings)?;
+        Ok(Self {
+            model,
+            settings,
+            window: effective.context_window_tokens,
+            provider,
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Parent {
+    pub id: String,
+    pub guard: Arc<PermissionGuard>,
+    pub cancel: CancellationToken,
+    generation: Generation,
+    budget: Option<Arc<SharedTaskBudget>>,
+    conversation: Option<Arc<RunLog>>,
+}
+
+impl Parent {
+    pub fn maintenance(
+        id: String,
+        guard: Arc<PermissionGuard>,
+        cancel: CancellationToken,
+        generation: Generation,
+        budget: Arc<SharedTaskBudget>,
+    ) -> Self {
+        Self {
+            id,
+            guard,
+            cancel,
+            generation,
+            budget: Some(budget),
+            conversation: None,
+        }
+    }
+
+    pub fn turn(log: Arc<RunLog>) -> Result<Self, String> {
+        let binding = log
+            .dsh_prompt
+            .get()
+            .ok_or("The DSH parent route is unavailable.")?;
+        Ok(Self {
+            id: log.id.clone(),
+            guard: binding.guard.clone(),
+            cancel: binding.children.clone(),
+            generation: Generation {
+                model: binding.model.clone(),
+                settings: binding.settings,
+                window: binding
+                    .context_window
+                    .unwrap_or(dolores_core::DEFAULT_CONTEXT_WINDOW_TOKENS),
+                provider: binding.provider.clone(),
+            },
+            budget: binding.budget.get().cloned(),
+            conversation: Some(log),
+        })
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.cancel.is_cancelled() {
+            return Err("The DSH model parent has ended.".into());
+        }
+        if let Some(log) = &self.conversation {
+            log.check_conversation()?;
+        }
+        self.guard.recheck()
+    }
+}
+
 impl Drop for Job {
     fn drop(&mut self) {
         self.cancel.cancel();
@@ -81,20 +177,14 @@ impl Drop for Job {
 pub(super) fn describe(
     engine: &Engine,
     session: &str,
-    parent: Option<&RunLog>,
+    parent: Option<&Parent>,
 ) -> Result<Value, String> {
     if let Some(parent) = parent {
-        let binding = parent
-            .dsh_prompt
-            .get()
-            .ok_or("The DSH parent route is unavailable.")?;
-        binding.guard.recheck()?;
+        parent.check()?;
         return Ok(model_info(
-            &binding.model,
-            binding
-                .context_window
-                .unwrap_or(dolores_core::DEFAULT_CONTEXT_WINDOW_TOKENS),
-            binding.settings,
+            &parent.generation.model,
+            parent.generation.window,
+            parent.generation.settings,
         ));
     }
     let model = engine.store.preferences()?.model;
@@ -149,7 +239,7 @@ pub(super) fn start(
     guard: Arc<PermissionGuard>,
     cancel: CancellationToken,
     request: Start,
-    parent: Option<Arc<RunLog>>,
+    parent: Option<Parent>,
 ) -> Result<Job, String> {
     if uuid::Uuid::parse_str(&request.id).is_err() || request.id.len() != 36 {
         return Err("Invalid DSH model job identity.".into());
@@ -180,25 +270,22 @@ pub(super) fn start(
         return Err("DSH model output limit must be positive.".into());
     }
     let (model, settings, provider) = if let Some(parent) = &parent {
-        let binding = parent
-            .dsh_prompt
-            .get()
-            .ok_or("The DSH parent route is unavailable.")?;
-        if request.model != binding.model {
+        let route = &parent.generation;
+        if request.model != route.model {
             return Err("Choose the model pinned by the native parent run.".into());
         }
-        let settings = bounded_settings(binding.settings, request.max_tokens);
-        let provider = binding
+        let settings = bounded_settings(route.settings, request.max_tokens);
+        let provider = route
             .provider
             .with_generation_settings(settings)
             .or_else(|error| {
-                if binding.provider.request_settings() == Some(settings) {
-                    Ok(binding.provider.clone())
+                if route.provider.request_settings() == Some(settings) {
+                    Ok(route.provider.clone())
                 } else {
                     Err(error)
                 }
             })?;
-        (binding.model.clone(), settings, provider)
+        (route.model.clone(), settings, provider)
     } else {
         let connection = engine
             .connection
@@ -230,8 +317,10 @@ pub(super) fn start(
         .sum();
     if dolores_core::input_token_allowance(
         Some(
-            provider
-                .context_window_tokens()
+            parent
+                .as_ref()
+                .map(|parent| parent.generation.window)
+                .or_else(|| provider.context_window_tokens())
                 .unwrap_or(dolores_core::DEFAULT_CONTEXT_WINDOW_TOKENS),
         ),
         settings,
@@ -245,11 +334,10 @@ pub(super) fn start(
         return Err("DSH model job was stopped.".into());
     }
     if let Some(parent) = &parent {
-        parent.check_conversation()?;
+        parent.check()?;
         let budget = parent
-            .dsh_prompt
-            .get()
-            .and_then(|binding| binding.budget.get())
+            .budget
+            .as_ref()
             .ok_or("The native parent has no bound model budget.")?;
         if !budget.reserve_model(true) {
             return Err(budget
@@ -329,7 +417,7 @@ pub(super) fn start(
                 return Err("DSH model job was stopped.".into());
             }
             if let Some(parent) = &parent {
-                parent.check_conversation()?;
+                parent.check()?;
             }
             guard.recheck()?;
             log.record(Some(RunState::Running), "dshModelDispatch", json!({

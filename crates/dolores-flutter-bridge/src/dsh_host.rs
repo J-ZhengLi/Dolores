@@ -461,6 +461,7 @@ fn bundled_launch(directory: Option<&Path>) -> Result<Launch, String> {
             "native.agent".into(),
             "native.storage.apply".into(),
             "native.model.request".into(),
+            "native.model.primary".into(),
             "native.session.read".into(),
             "native.channel".into(),
         ],
@@ -468,6 +469,9 @@ fn bundled_launch(directory: Option<&Path>) -> Result<Launch, String> {
             "host.mount".into(),
             "host.unmount".into(),
             "host.prompt".into(),
+            "host.prompt.admit".into(),
+            "host.compaction.policy".into(),
+            "host.model.stream".into(),
             "host.tool".into(),
         ],
     })
@@ -513,8 +517,11 @@ async fn exchange(
     timeout: Duration,
 ) -> Result<Value, String> {
     let client = sidecar.client();
-    let cancel = payload["installation"].as_str().and_then(|id| active.get(id))
-        .filter(|_| method != "host.unmount").map_or_else(CancellationToken::new, |mount| mount.cancel.child_token());
+    let cancel = payload["installation"]
+        .as_str()
+        .and_then(|id| active.get(id))
+        .filter(|_| method != "host.unmount")
+        .map_or_else(CancellationToken::new, |mount| mount.cancel.child_token());
     let request = client.call_with_deadline(method, payload, cancel.clone(), timeout);
     tokio::pin!(request);
     let limit = tokio::time::sleep(timeout);
@@ -714,7 +721,11 @@ async fn supervise(
                     }
                 };
                 payload["authority"] = port.mount_authority();
-                let timeout = if channel.is_some() { Duration::from_secs(40) } else { Duration::from_secs(5) };
+                let timeout = if channel.is_some() {
+                    Duration::from_secs(40)
+                } else {
+                    Duration::from_secs(5)
+                };
                 if let Some((account, home)) = &channel {
                     payload["channel"] = json!({"account":account,"home":home});
                 }
@@ -733,15 +744,7 @@ async fn supervise(
                         companion_checked: None,
                     },
                 );
-                match exchange(
-                    &mut sidecar,
-                    &active,
-                    "host.mount",
-                    payload,
-                    timeout,
-                )
-                .await
-                {
+                match exchange(&mut sidecar, &active, "host.mount", payload, timeout).await {
                     Ok(reply) if reply["status"] == "mounted" => {
                         let _ = active[&id].state.send(State::Running);
                     }

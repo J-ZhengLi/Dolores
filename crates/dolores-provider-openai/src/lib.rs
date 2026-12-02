@@ -380,6 +380,23 @@ impl SseDecoder {
     }
 }
 
+impl OpenAiProvider {
+    fn clone_for_generation(&self, settings: RequestSettings) -> Self {
+        Self {
+            reasoning: Default::default(),
+            resolver: self.resolver.clone(),
+            assets: self.assets.clone(),
+            images: self.images,
+            client: self.client.clone(),
+            endpoint: self.endpoint.clone(),
+            model: self.model.clone(),
+            api_key: self.api_key.clone(),
+            settings,
+            context_window: self.context_window,
+        }
+    }
+}
+
 #[async_trait]
 impl ModelProvider for OpenAiProvider {
     fn model_retry_delay(&self, error: &str) -> Option<std::time::Duration> {
@@ -519,22 +536,19 @@ impl ModelProvider for OpenAiProvider {
     }
     fn with_model(&self, model: &str) -> Result<std::sync::Arc<dyn ModelProvider>, String> {
         validate_model(model)?;
-        Ok(std::sync::Arc::new(Self {
-            reasoning: Default::default(),
-            resolver: self.resolver.clone(),
-            assets: self.assets.clone(),
-            images: self.images,
-            client: self.client.clone(),
-            endpoint: self.endpoint.clone(),
-            model: model.trim().into(),
-            api_key: self.api_key.clone(),
-            settings: self.settings,
-            context_window: if model.trim() == self.model {
-                self.context_window
-            } else {
-                Some(dolores_core::DEFAULT_CONTEXT_WINDOW_TOKENS)
-            },
-        }))
+        let mut provider = self.clone_for_generation(self.settings);
+        if model.trim() != provider.model {
+            provider.model = model.trim().into();
+            provider.context_window = Some(dolores_core::DEFAULT_CONTEXT_WINDOW_TOKENS);
+        }
+        Ok(std::sync::Arc::new(provider))
+    }
+    fn with_generation_settings(
+        &self,
+        settings: RequestSettings,
+    ) -> Result<std::sync::Arc<dyn ModelProvider>, String> {
+        settings.validate()?;
+        Ok(std::sync::Arc::new(self.clone_for_generation(settings)))
     }
     async fn list_models(&self) -> Result<Vec<String>, String> {
         let mut endpoint = self.endpoint.clone();

@@ -100,6 +100,7 @@ impl ToolApproval for Host {
             vec![SteeringInput {
                 text: "Preserve correction 世界".into(),
                 skills: vec![],
+                origin: None,
             }]
         } else {
             vec![]

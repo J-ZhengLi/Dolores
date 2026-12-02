@@ -63,6 +63,13 @@ impl Admission {
         Ok(())
     }
     pub fn insert(&self, id: u64, scope: String) -> Result<(), String> {
+        self.insert_entry(id, scope, true)
+    }
+    #[cfg(windows)]
+    pub fn insert_idle(&self, id: u64, scope: String) -> Result<(), String> {
+        self.insert_entry(id, scope, false)
+    }
+    fn insert_entry(&self, id: u64, scope: String, queue: bool) -> Result<(), String> {
         let mut entries = self
             .entries
             .lock()
@@ -71,6 +78,14 @@ impl Admission {
         let running = entries.iter().filter(|e| e.running).count();
         let immediate =
             running < MAX_PRIMARY && !entries.iter().any(|e| e.running && e.scope == scope);
+        if !queue
+            && (!immediate
+                || entries.iter().any(|e| {
+                    !e.running && !entries.iter().any(|r| r.running && r.scope == e.scope)
+                }))
+        {
+            return Err("Native maintenance is busy. Wait for admitted work to finish.".into());
+        }
         entries.push_back(Entry {
             id,
             scope,
@@ -138,6 +153,26 @@ impl Admission {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn idle_maintenance_cannot_jump_an_available_waiter_or_block_an_unrelated_scope() {
+        let owner = Arc::new(Admission::default());
+        let cancel = CancellationToken::new();
+        owner.insert(1, "A".into()).unwrap();
+        let first = owner.acquire(1, &cancel).await.unwrap();
+        owner.insert(2, "A".into()).unwrap();
+        assert!(owner.insert_idle(3, "A".into()).is_err());
+        owner.insert_idle(4, "B".into()).unwrap();
+        assert!(owner.insert_idle(5, "C".into()).is_err());
+        drop(first);
+        assert!(owner.insert_idle(5, "C".into()).is_err());
+        let queued = owner.acquire(2, &cancel).await.unwrap();
+        owner.remove(4);
+        owner.insert_idle(5, "C".into()).unwrap();
+        drop(queued);
+        owner.remove(5);
+    }
+
     #[tokio::test]
     async fn shutdown_cannot_admit_queued_work_after_a_slot_is_released() {
         let owner = Arc::new(Admission::default());

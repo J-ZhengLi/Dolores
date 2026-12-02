@@ -6,8 +6,12 @@ use crate::{
 };
 use async_trait::async_trait;
 use dolores_core::{
-    conversation::SourceIdentity, PromptContribution, StepPrompt, ToolCall, ToolPlugin,
-    ToolRequest, ToolSpec,
+    context_recovery::{CompactionPolicy, CompactionTrigger, ContextCapacity},
+    conversation::{
+        identifier, AdmittedPluginContext, InputOrigin, PluginRequestProjection, SourceIdentity,
+    },
+    AgentTurn, ModelProvider, ModelTurnSource, PromptContribution, RequestSettings, Role,
+    SharedTaskBudget, StepPrompt, ToolCall, ToolPlugin, ToolRequest, ToolSpec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -15,9 +19,9 @@ use sha2::{Digest, Sha256};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -32,7 +36,16 @@ pub(super) struct Binding {
     pub route: Route,
     pub guard: Arc<PermissionGuard>,
     pub model: String,
+    pub max_tokens: Option<u32>,
+    pub context_window: Option<u32>,
+    pub provider: Arc<dyn ModelProvider>,
+    pub settings: RequestSettings,
+    pub children: CancellationToken,
+    pub budget: std::sync::OnceLock<Arc<SharedTaskBudget>>,
     pub uncertain_tool: AtomicBool,
+    pub prepared_context: Mutex<Option<AdmittedPluginContext>>,
+    pub last_request: Mutex<Option<PluginRequestProjection>>,
+    pub primary: Mutex<Option<Arc<crate::dsh_primary::Stream>>>,
 }
 
 pub(super) const TOOL_PREFIX: &str = "dsh_";
@@ -45,12 +58,70 @@ struct Entry {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Assembly {
     sections: Vec<Entry>,
     contexts: Vec<Entry>,
     tools: Vec<Schema>,
     step: String,
+    history: Vec<Value>,
+    starts_series: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContextMessage {
+    id: String,
+    role: Role,
+    content: Vec<ContextPart>,
+    source: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+enum ContextPart {
+    Text { text: String },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PromptResponse {
+    Assembly(Assembly),
+    Refusal(PromptRefusal),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PromptRefusal {
+    blocked: PromptBlock,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum PromptBlock {
+    PreStepRejected,
+    PreStepTransformation,
+    PreStepInputChanged,
+    PreStepLimit,
+    PreStepInvalidContext,
+    ContributionLimit,
+}
+
+impl PromptBlock {
+    fn message(self) -> &'static str {
+        match self {
+            Self::PreStepRejected => "A DSH pre-step hook rejected the native request.",
+            Self::PreStepTransformation => {
+                "The DSH pre-step decision requires an unsupported request transformation."
+            }
+            Self::PreStepInputChanged => "DSH pre-step hooks must preserve the admitted input.",
+            Self::PreStepLimit => "DSH pre-step hooks may add at most 16 context messages.",
+            Self::PreStepInvalidContext => {
+                "DSH pre-step context requires distinct message IDs, plugin context sources and nonempty text within 16 KiB."
+            }
+            Self::ContributionLimit => "DSH prompt contributions exceed the native limits.",
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -77,6 +148,43 @@ impl Assembly {
             || entries.map(|entry| entry.text.len()).sum::<usize>() > 16 * 1024
         {
             return Err("The DSH prompt exceeded its contribution limits. Review the plugin's prompt providers.".into());
+        }
+        if self.history.len() > 17
+            || serde_json::to_vec(&self.history)
+                .map_err(|_| "DSH context could not be encoded.")?
+                .len()
+                > 64 * 1024
+        {
+            return Err("DSH request context history exceeds native limits.".into());
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for value in &self.history {
+            let message: ContextMessage = serde_json::from_value(value.clone())
+                .map_err(|_| "DSH request context history has an invalid message.")?;
+            identifier(&message.id)?;
+            let source = message
+                .source
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !ids.insert(message.id)
+                || message.role != Role::User
+                || source == "user"
+                || source.is_empty()
+                || source.len() > 96
+                || !source
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.:/-".contains(&byte))
+                || !message
+                    .content
+                    .iter()
+                    .any(|ContextPart::Text { text }| !text.trim().is_empty())
+            {
+                return Err(
+                    "DSH request context history requires distinct attributed text messages."
+                        .into(),
+                );
+            }
         }
         if self.step.len() != 36
             || uuid::Uuid::parse_str(&self.step).is_err()
@@ -126,6 +234,32 @@ fn join(entries: &[Entry]) -> String {
 pub(super) struct NativePrompt<'a>(pub &'a Arc<RunLog>);
 
 impl NativePrompt<'_> {
+    pub(super) async fn offer_compaction(
+        &self,
+        trigger: CompactionTrigger,
+        capacity: &ContextCapacity,
+        protocol_pressure: u64,
+        omitted_turns: Option<u64>,
+        cancel: CancellationToken,
+    ) -> Result<CompactionPolicy, String> {
+        let response = self
+            .call(
+                "host.compaction.policy",
+                json!({"trigger":trigger,"capacity":capacity,"protocolPressure":protocol_pressure,"omittedTurns":omitted_turns}),
+                Duration::from_secs(5),
+                cancel.clone(),
+            )
+            .await?;
+        if cancel.is_cancelled() {
+            return Err("Response stopped.".into());
+        }
+        self.check()?;
+        let policy = serde_json::from_value(response)
+            .map_err(|_| "Choose use-native or defer in the DSH compaction policy hook.")?;
+        self.0.record(None, "dshCompactionPolicy", json!({"trigger":trigger,"policy":policy,"pressure":capacity.pressure_percent,"protocolPressure":protocol_pressure,"omittedTurns":omitted_turns})).await?;
+        Ok(policy)
+    }
+
     fn binding(&self) -> Result<&Binding, String> {
         self.0
             .dsh_prompt
@@ -166,9 +300,14 @@ impl NativePrompt<'_> {
             .extend(fields.as_object().unwrap().clone());
         let callback = cancel.child_token();
         let _cancel_callback = callback.clone().drop_guard();
-        tokio::time::timeout(timeout, route.client.call(method, payload, callback))
-            .await
-            .map_err(|_| "DSH callback timed out.".to_owned())?
+        tokio::time::timeout(
+            timeout,
+            route
+                .client
+                .call_with_deadline(method, payload, callback, timeout),
+        )
+        .await
+        .map_err(|_| "DSH callback timed out.".to_owned())?
     }
 }
 
@@ -186,12 +325,12 @@ impl StepPrompt for NativePrompt<'_> {
     async fn prepare(
         &self,
         number: usize,
+        step: usize,
+        steering: &[InputOrigin],
+        after_compaction: bool,
         cancel: CancellationToken,
     ) -> Result<PromptContribution, String> {
         let binding = self.binding()?;
-        let response = self.call(
-            "host.prompt", json!({"model":binding.model,"number":number}), Duration::from_secs(5), cancel,
-        ).await.map_err(|error| format!("DSH prompt preparation failed. {error} Review the installation's sections, variables, context and tool providers."))?;
         let lease = self
             .0
             .conversation
@@ -208,23 +347,78 @@ impl StepPrompt for NativePrompt<'_> {
             .plugin_event
             .as_ref()
             .ok_or("No committed DSH input event.")?;
-        let assembly: Assembly = serde_json::from_value(response)
-            .map_err(|_| "The DSH worker returned an invalid prompt assembly.")?;
-        assembly.validate()?;
+        let steering = steering
+            .iter()
+            .filter(|origin| origin.source == lease.execution.source)
+            .map(|origin| {
+                let event = origin
+                    .plugin_event
+                    .as_ref()
+                    .filter(|event| event.segment == proof.segment)
+                    .ok_or("DSH steering has no event in the active journal.")?;
+                Ok::<_, &str>(json!({"message":origin.message,"event":event.sequence}))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let response = self.call(
+            "host.prompt", json!({"model":binding.model,"number":number,"stepNumber":step,"steeringInputs":steering,"afterCompaction":after_compaction}), Duration::from_secs(5), cancel,
+        ).await.map_err(|error| format!("DSH prompt preparation failed. {error} Review the installation's sections, variables, context and tool providers."))?;
         self.check()?;
+        let assembly = match serde_json::from_value(response)
+            .map_err(|_| "The DSH worker returned an invalid prompt assembly.")?
+        {
+            PromptResponse::Assembly(assembly) => assembly,
+            PromptResponse::Refusal(refusal) => {
+                return Err(format!(
+                    "DSH prompt preparation failed. {} Review the installation's pre-step hooks and prompt providers.",
+                    refusal.blocked.message()
+                ));
+            }
+        };
+        assembly.validate()?;
+        if after_compaction && !assembly.starts_series {
+            return Err("The DSH worker did not stage the recovered request series.".into());
+        }
         if !assembly.sections.is_empty()
             || !assembly.contexts.is_empty()
             || !assembly.tools.is_empty()
+            || !steering.is_empty()
         {
             self.0.record(None, "dshPromptPrepared", json!({
-                "installation":installation, "revision":revision, "number":number,
+                "installation":installation, "revision":revision, "number":number, "stepNumber":step,
                 "segment":proof.segment, "event":proof.sequence,
+                "steering":steering,
                 "sections":describe(&assembly.sections), "contexts":describe(&assembly.contexts),
                 "tools":assembly.tools.iter().map(|tool| &tool.name).collect::<Vec<_>>(),
             })).await?;
         }
         let system = join(&assembly.sections);
         let context = join(&assembly.contexts);
+        let steering_ids = steering
+            .iter()
+            .filter_map(|entry| entry["message"].as_str().map(str::to_owned))
+            .collect();
+        let request = PluginRequestProjection {
+            model: binding.model.clone(),
+            max_tokens: binding.max_tokens,
+            context_window: binding.context_window,
+            tools: assembly
+                .tools
+                .iter()
+                .map(serde_json::to_value)
+                .collect::<Result<_, _>>()
+                .map_err(|_| "DSH tool declarations could not be projected.")?,
+            starts_series: assembly.starts_series,
+        };
+        *binding
+            .prepared_context
+            .lock()
+            .map_err(|_| "DSH context admission is unavailable.")? = Some(AdmittedPluginContext {
+            number,
+            time: 0,
+            steering: steering_ids,
+            messages: assembly.history,
+            request: Some(request),
+        });
         Ok(PromptContribution {
             system: if system.is_empty() {
                 system
@@ -256,6 +450,111 @@ impl StepPrompt for NativePrompt<'_> {
                 })
                 .collect(),
         })
+    }
+
+    async fn admit(&self, number: usize, cancel: CancellationToken) -> Result<(), String> {
+        self.check()?;
+        let binding = self.binding()?;
+        let mut prepared = binding
+            .prepared_context
+            .lock()
+            .map_err(|_| "DSH context admission is unavailable.")?
+            .take()
+            .filter(|record| record.number == number)
+            .ok_or("This DSH request has no prepared context to admit.")?;
+        if cancel.is_cancelled() {
+            return Err("Response stopped.".into());
+        }
+        let mut request = prepared
+            .request
+            .clone()
+            .ok_or("This DSH request has no prepared route.")?;
+        request.starts_series = false;
+        if !prepared
+            .request
+            .as_ref()
+            .is_some_and(|request| request.starts_series)
+            && binding
+                .last_request
+                .lock()
+                .map_err(|_| "DSH request projection is unavailable.")?
+                .as_ref()
+                == Some(&request)
+        {
+            prepared.request = None;
+        }
+        let changed = !prepared.messages.is_empty()
+            || !prepared.steering.is_empty()
+            || prepared.request.is_some();
+        if changed {
+            prepared.time = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            self.0
+                .record(None, "dshContextAdmitted", json!(prepared))
+                .await?;
+        }
+        let response = self
+            .call(
+                "host.prompt.admit",
+                json!({"number":number,"request":prepared.request}),
+                Duration::from_secs(5),
+                cancel,
+            )
+            .await
+            .map_err(|error| format!("DSH context admission failed. {error}"))?;
+        if response != Value::Bool(true) {
+            return Err("The DSH worker did not confirm context admission.".into());
+        }
+        if changed {
+            *binding
+                .last_request
+                .lock()
+                .map_err(|_| "DSH request projection is unavailable.")? = Some(request);
+        }
+        self.check()
+    }
+
+    async fn model_turn(
+        &self,
+        number: usize,
+        source: ModelTurnSource<'_>,
+        text: tokio::sync::mpsc::Sender<String>,
+        cancel: CancellationToken,
+    ) -> Result<AgentTurn, String> {
+        let binding = self.binding()?;
+        let deadline = Duration::from_secs(3600);
+        let turn = crate::dsh_primary::run(
+            &binding.primary,
+            &self.0,
+            number,
+            source,
+            text,
+            cancel.clone(),
+            |id| {
+                self.call(
+                    "host.model.stream",
+                    json!({"id":id,"number":number,"maxTokens":binding.max_tokens}),
+                    deadline,
+                    cancel,
+                )
+            },
+        )
+        .await?;
+        self.check()?;
+        Ok(turn)
+    }
+
+    async fn compaction_policy(
+        &self,
+        trigger: CompactionTrigger,
+        capacity: &ContextCapacity,
+        protocol_pressure: u64,
+        cancel: CancellationToken,
+    ) -> Result<CompactionPolicy, String> {
+        self.offer_compaction(trigger, capacity, protocol_pressure, None, cancel)
+            .await
     }
 }
 

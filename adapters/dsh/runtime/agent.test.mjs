@@ -35,7 +35,8 @@ async function setup(t, native, flush = ({ events }) => ({ next: events.at(-1).s
 test('compiled inbox matches the pinned upstream source', () => {
   const input = readFileSync(new URL('../probes/vendor/inbox.ts', import.meta.url), 'utf8');
   const output = readFileSync(new URL('./vendor/inbox.mjs', import.meta.url), 'utf8');
-  assert.equal(output.split('\n').slice(1).join('\n'), stripTypeScriptTypes(input, { mode: 'transform' }));
+  assert.equal(output.replaceAll('\r\n', '\n').split('\n').slice(1).join('\n'),
+    stripTypeScriptTypes(input, { mode: 'transform' }));
 });
 
 test('native factory preserves synchronous inbox state and does not publish work before setup', async t => {
@@ -146,6 +147,12 @@ test('resume seeds saved turns without publishing old events or starting native 
     return { history: [{
       message: 'saved', text: 'saved', run: 'native-run', state: 'completed',
       createdAt: 101, reply: { text: 'saved reply', model: 'fixture' },
+      messages: [input('saved'), { ...input('context'), source: { kind: 'fixture-clock', form: 'snapshot' } }],
+      messageTimes: { context: 104222 },
+      requests: [
+        { position: 1, time: 103221, request: { model: 'fixture', maxTokens: 100, contextWindow: 8192 } },
+        { position: 1, time: 104221, request: { model: 'fixture', maxTokens: 100, contextWindow: 8192, startsSeries: true } },
+      ],
     }] };
   });
   const published = [];
@@ -160,6 +167,13 @@ test('resume seeds saved turns without publishing old events or starting native 
   });
   const events = handle.agent.session.snapshotEvents();
   assert.equal(events.find(event => event.type === 'user/message').time, 101000);
+  const added = events.find(event => event.type === 'user/message' && event.data.id === 'context');
+  assert.equal(added.time, 104222);
+  assert.equal(added.data.source.kind, 'fixture-clock');
+  assert.deepEqual(events.filter(event => event.type === 'request/header').map(event => event.data.reason), ['initial', 'series']);
+  assert.deepEqual(handle.agent.session.requestContext(), { provider: 'dolores', model: 'fixture', contextWindow: 8192 });
+  assert.equal(handle.agent.session.requestHeader().config.maxTokens, 100);
+  assert.throws(() => handle.agent.followup(input('context')), /already owns request context/);
   assert.equal(events.find(event => event.type === 'assistant/message').data.message.content[0].text, 'saved reply');
   const records = events.filter(e => e.type === 'plugin:example/state');
   assert.deepEqual(records.map(e => e.data.value), ['oldest', 'newest', 'linked']);
@@ -259,6 +273,53 @@ test('idle injection joins only a waking turn and retains the group after a fail
   assert.equal(effects[1].inputs, undefined);
   assert.deepEqual(agent.session.snapshotEvents().filter(event => event.type === 'user/message').map(event => event.data.id),
     ['idle-1', 'idle-2', 'wake', 'later']);
+  await handle.dispose();
+});
+
+test('maintenance claims synchronously and delivers a queued followup only after native release', async t => {
+  const admission = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const calls = [];
+  const root = await setup(t, async (method, payload) => {
+    if (method === 'maintenance') {
+      calls.push([payload.operation.kind, payload.id, payload.segment]);
+      if (payload.operation.kind === 'begin') return admission.promise;
+      if (payload.operation.kind === 'finish') return finish.promise;
+      return true;
+    }
+    if (method === 'turn') {
+      calls.push(['turn', payload.message]);
+      return { run: 'native-run' };
+    }
+    if (method === 'status') return { active: false, state: 'completed' };
+    return {};
+  });
+  let handle;
+  await root.plugin(async ctx => {
+    bindAgentOwner(ctx, authority);
+    await ctx.plugin({ inject: ['agents'], async apply(ctx) { handle = await ctx.agents.create({}); } });
+  });
+  const { agent } = handle;
+  const entered = Promise.withResolvers();
+  const work = agent.runMaintenance(async signal => {
+    signal.throwIfAborted();
+    entered.resolve();
+    return 42;
+  });
+  assert.throws(() => agent.runMaintenance(async () => {}), /already has active work/);
+  agent.followup(input('after-maintenance'));
+  assert.equal(agent.status, 'idle');
+  assert.equal(agent.inbox.nextTurn[0].id, 'after-maintenance');
+  admission.resolve(true);
+  await entered.promise;
+  assert.ok(calls.every(([kind]) => kind !== 'turn'));
+  finish.resolve({ released: true, cancelled: false });
+  assert.equal(await work, 42);
+  await agent.whenIdle();
+  const [begin, release, turn] = calls;
+  assert.deepEqual(begin, ['begin', release[1], 'fixture-journal']);
+  assert.deepEqual(release, ['finish', begin[1], 'fixture-journal']);
+  assert.deepEqual(turn, ['turn', 'after-maintenance']);
   await handle.dispose();
 });
 

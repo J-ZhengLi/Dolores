@@ -15,9 +15,20 @@ pub struct Unit {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub enum Operation {
     Load,
+    InspectMigration,
+    Migrate {
+        from_version: u32,
+        expected_digest: String,
+        snapshot: Value,
+    },
     Put {
         table: String,
         key: String,

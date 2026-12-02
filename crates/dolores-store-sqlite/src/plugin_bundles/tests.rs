@@ -193,6 +193,142 @@ fn plugin_storage_caps_and_version_checks_leave_a_reopenable_snapshot() {
 }
 
 #[test]
+fn dsh_format_migration_is_atomic_and_rollback_retains_both_versions() {
+    use dolores_core::plugin_state::{Operation, Owner, Unit};
+    use serde_json::json;
+
+    let profile = tempfile::tempdir().unwrap();
+    let path = profile.path().join("state.db");
+    let store = SqliteStore::open(&path).unwrap();
+    store.create("chat").unwrap();
+    let epoch = store.recover_conversations().unwrap();
+    let mut plugin = installed_dsh();
+    store.save_plugin_installation(&plugin, None).unwrap();
+    let installation = plugin.id.clone();
+    let mut owner = Owner {
+        installation: &installation,
+        session: "chat",
+        revision: 1,
+        epoch,
+        run: None,
+    };
+    let unit = |version| Unit {
+        name: "domain".into(),
+        version,
+        tables: vec!["rows".into()],
+        has_global: false,
+        compatible_versions: vec![],
+    };
+    let set = |value| Operation::Put {
+        table: "rows".into(),
+        key: "kept".into(),
+        value,
+    };
+    store
+        .plugin_state(&owner, &unit(1), set(json!("old")))
+        .unwrap();
+
+    let first = plugin.active_digest.clone();
+    let mut update = version(2);
+    update.snapshot.manifest.ecosystem = Ecosystem::Dsh;
+    update.snapshot.manifest.format = "dsh-package-2026-10".into();
+    let next = Some(update.snapshot.digest.clone());
+    plugin.versions.push(update);
+    plugin.active_digest = next.clone();
+    plugin.revision = 2;
+    store.save_plugin_installation(&plugin, Some(1)).unwrap();
+    assert_eq!(
+        store
+            .plugin_state(&owner, &unit(1), Operation::Load)
+            .unwrap_err()
+            .code,
+        "closed"
+    );
+    owner.revision = 2;
+
+    let basis = store
+        .plugin_state(&owner, &unit(2), Operation::InspectMigration)
+        .unwrap();
+    assert_eq!(basis["version"], 1);
+    assert_eq!(basis["snapshot"]["tables"]["rows"]["kept"], "old");
+    let replacement = json!({"tables":{"rows":{"kept":{"title":"old"}}},"global":null});
+    let migrate = |digest: &str, snapshot| Operation::Migrate {
+        from_version: 1,
+        expected_digest: digest.into(),
+        snapshot,
+    };
+    let expected = basis["digest"].as_str().unwrap();
+    assert_eq!(
+        store
+            .plugin_state(&owner, &unit(2), migrate("stale", replacement.clone()))
+            .unwrap_err()
+            .code,
+        "version-mismatch"
+    );
+    assert_eq!(
+        store
+            .plugin_state(
+                &owner,
+                &unit(2),
+                migrate(expected, json!({"tables":{},"global":null}))
+            )
+            .unwrap_err()
+            .code,
+        "malformed-medium"
+    );
+    assert_eq!(
+        store
+            .plugin_state(&owner, &unit(2), Operation::InspectMigration)
+            .unwrap(),
+        basis
+    );
+
+    let receipt = store
+        .plugin_state(&owner, &unit(2), migrate(expected, replacement.clone()))
+        .unwrap();
+    assert_eq!(receipt["version"], 2);
+    assert_eq!(
+        store
+            .plugin_state(&owner, &unit(2), Operation::Load)
+            .unwrap(),
+        replacement
+    );
+    plugin.revision = 3;
+    plugin.active_digest = first;
+    store.save_plugin_installation(&plugin, Some(2)).unwrap();
+    owner.revision = 3;
+    assert_eq!(
+        store
+            .plugin_state(&owner, &unit(1), Operation::Load)
+            .unwrap(),
+        basis["snapshot"]
+    );
+    store
+        .plugin_state(&owner, &unit(1), set(json!("edited after rollback")))
+        .unwrap();
+    drop(store);
+
+    let store = SqliteStore::open(&path).unwrap();
+    owner.epoch = store.recover_conversations().unwrap();
+    assert_eq!(
+        store
+            .plugin_state(&owner, &unit(1), Operation::Load)
+            .unwrap()["tables"]["rows"]["kept"],
+        "edited after rollback"
+    );
+    plugin.revision = 4;
+    plugin.active_digest = next;
+    store.save_plugin_installation(&plugin, Some(3)).unwrap();
+    owner.revision = 4;
+    assert_eq!(
+        store
+            .plugin_state(&owner, &unit(2), Operation::Load)
+            .unwrap(),
+        replacement
+    );
+}
+
+#[test]
 fn plugin_journal_rotates_atomically_and_keeps_event_references() {
     use crate::plugin_events::{flush_with_limit, PAGE_EVENTS};
     use dolores_core::conversation::PluginJournal;

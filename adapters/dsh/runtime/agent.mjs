@@ -1,24 +1,43 @@
 import { Context, Service } from '@deepseek-ai/cordis';
 import { agentEvents } from '@deepseek-ai/dsh-agent';
-import { pluginRecordOf } from '@deepseek-ai/dsh-session';
+import { createUserMessage } from '@deepseek-ai/dsh-llm';
+import { canonicalHeader, headerEquals, pluginRecordOf } from '@deepseek-ai/dsh-session';
 import { createScope } from '@deepseek-ai/dsh-scope';
-import { renderContextSections, renderPrompt } from '@deepseek-ai/dsh-system-prompt';
+import { joinContextSections, renderContextSections, renderPrompt } from '@deepseek-ai/dsh-system-prompt';
 import { setTimeout as wait } from 'node:timers/promises';
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { LIMITS } from '../contracts.mjs';
 import { ReactLoopInbox, inboxProjectionDefinition } from './vendor/inbox.mjs';
 import { invokeTool, toolStep } from './tools.mjs';
 import { nativeWork } from './authority.mjs';
+import { primaryMessages, runPrimaryStream } from './llm.mjs';
 
 const owners = new WeakMap();
 const append = { surfaceOp: 'append' };
 const RESTORE_RECORDS = 128;
 const RESTORE_RECORD_BYTES = 512 * 1024;
+const RUNTIME_CONTEXT = 'runtime-context';
+const CLEARED_CONTEXT = 'Current runtime context: none. Earlier runtime-context snapshots no longer apply.';
 const scopeServices = {
   inject: ['sessions', 'agents', 'sessionProjections', 'systemPrompt', 'tools'],
   apply() {},
 };
 const unsupported = feature => { throw new Error('Native Dolores does not yet provide DSH ' + feature + '.'); };
+
+function projectRequest(projection, request, emit, resumed = false) {
+  const { model, maxTokens, contextWindow, tools, startsSeries } = request;
+  const config = { provider: 'dolores', model, ...(maxTokens !== undefined && { maxTokens }) };
+  const header = canonicalHeader({ config, tools });
+  const context = { provider: config.provider, model, ...(contextWindow !== undefined && { contextWindow }) };
+  const reason = projection.header === undefined ? 'initial'
+    : resumed ? 'resume' : !headerEquals(projection.header, header) ? 'change'
+    : startsSeries ? 'series' : undefined;
+  if (reason) emit('request/header', { header, reason, ...(startsSeries && reason !== 'series' && { startsSeries: true }) });
+  if (!isDeepStrictEqual(projection.context, context)) emit('request/context', context);
+  projection.header = header;
+  projection.context = context;
+}
 
 export function bindEvents(ctx, subject) {
   const filter = ctx[Context.filter];
@@ -59,32 +78,55 @@ function inputText(message) {
   return text;
 }
 
-async function preStepContexts(dispatch, offered, step, turn, modelSelection, signal) {
+function runtimeSnapshot(sections, retained) {
+  const text = joinContextSections(sections);
+  if (!text && retained === undefined) return;
+  const value = text || CLEARED_CONTEXT;
+  if (value === retained) return;
+  return createUserMessage({
+    content: [{ type: 'text', text: value }],
+    source: sections.length ? { kind: RUNTIME_CONTEXT, form: 'snapshot', sections } : { kind: RUNTIME_CONTEXT },
+  });
+}
+
+async function preStepContexts(dispatch, offered, runtime, step, turn, modelSelection, signal) {
   const messages = structuredClone(offered);
   const decision = await dispatch.waterfall('agent/pre-step', {
     messages, step, turn, modelSelection, signal,
-  }, () => Promise.resolve({ kind: 'enter', messages }));
+  }, () => Promise.resolve({ kind: 'enter', messages: runtime ? [...messages, runtime] : messages }));
   signal.throwIfAborted();
-  if (decision?.kind === 'reject') throw new Error('A DSH pre-step hook rejected the native request.');
+  if (decision?.kind === 'reject') return { blocked: 'preStepRejected' };
   if (decision?.kind !== 'enter' || !Array.isArray(decision.messages)
-      || decision.startsRequestSeries !== undefined) {
-    throw new Error('The DSH pre-step decision requires an unsupported request transformation.');
+      || (decision.startsRequestSeries !== undefined && decision.startsRequestSeries !== true)) {
+    return { blocked: 'preStepTransformation' };
   }
-  if (decision.messages.length > offered.length + 16
-      || !isDeepStrictEqual(decision.messages.slice(0, offered.length), offered)) {
-    throw new Error('DSH pre-step hooks must preserve the admitted input and may add at most 16 context messages.');
+  if (!isDeepStrictEqual(decision.messages.slice(0, offered.length), offered)) {
+    return { blocked: 'preStepInputChanged' };
   }
+  const additions = decision.messages.slice(offered.length);
+  if (runtime && isDeepStrictEqual(additions[0], runtime)) additions.shift();
+  if (additions.length > 16) return { blocked: 'preStepLimit' };
   const ids = new Set(offered.map(message => message.id));
-  return decision.messages.slice(offered.length).map(message => {
+  const contexts = [];
+  const projected = [];
+  for (const message of additions) {
     const kind = message?.source?.kind;
     if (typeof kind !== 'string' || !/^[a-zA-Z0-9_.:/-]{1,96}$/.test(kind)
-        || kind === 'user' || ids.has(message?.id)) {
-      throw new Error('DSH pre-step context requires a distinct message identity and a plugin context source.');
+        || kind === 'user' || kind === RUNTIME_CONTEXT || ids.has(message?.id)) {
+      return { blocked: 'preStepInvalidContext' };
     }
-    const text = inputText(message);
+    let text;
+    try {
+      text = inputText(message);
+    } catch {
+      return { blocked: 'preStepInvalidContext' };
+    }
     ids.add(message.id);
-    return { name: 'agent/pre-step/' + kind, text };
-  });
+    contexts.push({ name: 'agent/pre-step/' + kind, text });
+    projected.push({ id: message.id, role: 'user', source: structuredClone(message.source),
+      content: message.content.map(part => ({ type: 'text', text: part.text })) });
+  }
+  return { contexts, projected, startsSeries: decision.startsRequestSeries === true };
 }
 
 function appendTurnEnd(emit, turn, run, result, cause) {
@@ -130,7 +172,7 @@ async function restorePluginRecords(native, journal, signal) {
   return records.reverse();
 }
 
-export async function installNativeFactory(root, native, pipeline) {
+export async function installNativeFactory(root, native, pipeline, primary) {
   const projection = await root.get('sessionProjections').register(inboxProjectionDefinition);
   const flushers = new WeakMap();
   const runs = new Map();
@@ -177,22 +219,41 @@ export async function installNativeFactory(root, native, pipeline) {
 
   async function attach(owner, options, origin, journal, opened, records, pendingInbox) {
     const restored = new Map();
+    const contextIds = new Set();
+    let retainedRuntime;
     const seed = [];
+    const requestProjection = {};
     let turn = 0;
     for (const item of opened.history ?? []) {
-      const time = item.createdAt * 1000;
+      let time = item.createdAt * 1000;
       const emit = (type, data, surface) => seed.push({ type, seq: seed.length, time, data, ...surface });
       emit('turn/start', { turn: ++turn });
       const messages = item.messages ?? [{
         id: item.message, role: 'user', source: { kind: 'user' },
         content: [{ type: 'text', text: item.text }],
       }];
-      for (const message of messages) {
-        restored.set(message.id, inputText(message));
+      const requests = item.requests ?? [];
+      let requestIndex = 0;
+      for (let position = 0; position <= messages.length; ++position) {
+        while (requests[requestIndex]?.position === position) {
+          const boundary = requests[requestIndex++];
+          time = Math.max(time, boundary.time);
+          projectRequest(requestProjection, boundary.request, emit);
+        }
+        if (position === messages.length) break;
+        const message = messages[position];
+        const timestamp = Object.hasOwn(item.messageTimes ?? {}, message.id) ? item.messageTimes[message.id] : undefined;
+        if (timestamp === undefined) restored.set(message.id, inputText(message));
+        else {
+          contextIds.add(message.id);
+          time = Math.max(time, timestamp);
+          if (message.source.kind === RUNTIME_CONTEXT) retainedRuntime = inputText(message);
+        }
         emit('user/message', message, append);
       }
       appendTurnEnd(emit, turn, item.run, item);
     }
+    let resumedRequest = requestProjection.header !== undefined;
     const projected = new Map();
     for (const { segment, record, sources } of records) {
       let sequences = projected.get(segment);
@@ -302,7 +363,7 @@ export async function installNativeFactory(root, native, pipeline) {
       }
     };
     const publication = Promise.withResolvers();
-    let detachAgent, detachOwner, detachScope, disposing, work, input;
+    let detachAgent, detachOwner, detachScope, disposing, work, input, maintenance;
     let published = false, disposed = false, waking = false;
 
     const inTurn = async (request, signal, operation) => {
@@ -326,45 +387,177 @@ export async function installNativeFactory(root, native, pipeline) {
     };
 
     const assemble = (request, signal) => inTurn(request, signal, async (current, check) => {
-      if (!Number.isSafeInteger(request.number) || request.number < 1) {
+      if (!Number.isSafeInteger(request.number) || request.number < 1
+          || !Number.isSafeInteger(request.stepNumber) || request.stepNumber < 1) {
         throw new Error('Invalid native DSH step number.');
+      }
+      const steering = request.steeringInputs ?? [];
+      if (!Array.isArray(steering) || steering.length > 16) {
+        throw new Error('Invalid native DSH steering batch.');
+      }
+      const service = root.get('systemPrompt');
+      const respond = async (prepared, steerMessages) => {
+        const { assembly, context, preStep, id } = prepared;
+        const refreshed = service.refreshContext(assembly, { ...context, signal });
+        const sections = refreshed.sections.map(section => ({
+          name: section.name,
+          text: renderPrompt({ ...refreshed, sections: [section] }),
+        })).filter(section => section.text.length > 0);
+        const runtime = renderContextSections(refreshed);
+        const contexts = [...runtime, ...preStep.contexts];
+        const entries = [...sections, ...contexts];
+        if (entries.length > 64 || entries.some(entry => typeof entry.name !== 'string'
+            || !entry.name.trim() || Buffer.byteLength(entry.name) > 128)
+            || entries.reduce((bytes, entry) => bytes + Buffer.byteLength(entry.text), 0) > 16 * 1024) {
+          return { blocked: 'contributionLimit' };
+        }
+        await barrier();
+        check();
+        const snapshot = runtimeSnapshot(runtime, retainedRuntime);
+        const history = [...(snapshot ? [snapshot] : []), ...(prepared.admitted ? [] : preStep.projected)];
+        if (history.some(message => contextIds.has(message.id) || restored.has(message.id)
+            || agent.inbox.nextStep.some(input => input.id === message.id)
+            || agent.inbox.nextTurn.some(input => input.id === message.id))) {
+          return { blocked: 'preStepInvalidContext' };
+        }
+        const startsSeries = request.afterCompaction === true || (preStep.startsSeries && !prepared.admitted);
+        prepared.pending = { number: request.number, history, steerMessages, startsSeries,
+          system: sections.map(section => section.text).join('\n\n') };
+        return { sections, contexts, tools: assembly.tools, step: id, history, startsSeries };
+      };
+      if (current.step?.number === request.stepNumber) {
+        if (steering.length || request.number <= current.step.requestNumber
+            || current.step.context.modelSelection.model !== request.model) {
+          throw new Error('A native DSH retry must preserve the admitted step.');
+        }
+        const result = await respond(current.step, []);
+        current.step.requestNumber = request.number;
+        return result;
+      }
+      if (request.stepNumber !== (current.step?.number ?? 0) + 1) {
+        throw new Error('Native DSH steps must be proposed in order.');
+      }
+      const offered = request.number === 1 ? [...current.offered] : [];
+      const steerMessages = [];
+      for (const { message, event } of steering) {
+        if (!Number.isSafeInteger(event) || event < base || event >= next) {
+          throw new Error('Native steering requires a committed DSH inbox event.');
+        }
+        const entry = agent.session.eventAt(event);
+        const accepted = entry.type === 'agent/inbox/spliced'
+          && entry.data.target === 'next-step'
+          && entry.data.inserted.find(item => item.id === message);
+        if (!accepted) throw new Error('Native steering does not match the DSH inbox event.');
+        offered.push(accepted);
+        steerMessages.push(accepted);
       }
       current.step?.dispose();
       current.step = undefined;
-      const service = root.get('systemPrompt');
       const registry = agent.ctx.tools;
       const modelSelection = Object.freeze({ provider: 'dolores', model: request.model });
       const toolSet = await registry.resolve({ agent, modelSelection, signal });
       try {
         check();
         const step = toolStep(registry, toolSet, agent);
-        const context = { agent, scope: agent, signal, toolSet };
-        const assembly = await service.assemble(context);
+        const context = { agent, scope: agent, modelSelection, toolSet };
+        const assembly = await service.assemble({ ...context, signal });
         check();
         if (JSON.stringify(assembly.tools) !== JSON.stringify([...step.schemas].sort(
           (a, b) => a.name < b.name ? -1 : Number(a.name > b.name)
         ))) unsupported('tool schemas registered directly through systemPrompt');
-        const refreshed = service.refreshContext(assembly, context);
-        const sections = refreshed.sections.map(section => ({
-          name: section.name,
-          text: renderPrompt({ ...refreshed, sections: [section] }),
-        })).filter(section => section.text.length > 0);
-        const contexts = renderContextSections(refreshed);
-        contexts.push(...await preStepContexts(dispatch, request.number === 1 ? current.offered : [],
-          request.number, turn, modelSelection, signal));
-        const entries = [...sections, ...contexts];
-        if (entries.length > 64 || entries.some(entry => typeof entry.name !== 'string'
-            || !entry.name.trim() || Buffer.byteLength(entry.name) > 128)
-            || entries.reduce((bytes, entry) => bytes + Buffer.byteLength(entry.text), 0) > 16 * 1024) {
-          throw new Error('DSH prompt contributions exceed the native limits.');
-        }
-        await barrier();
+        const runtime = runtimeSnapshot(renderContextSections(assembly), retainedRuntime);
+        const preStep = await preStepContexts(dispatch, offered, runtime, request.stepNumber, turn, modelSelection, signal);
         check();
-        current.step = step;
-        return { sections, contexts, tools: assembly.tools, step: step.id };
+        if (preStep.blocked) return preStep;
+        const prepared = { ...step, number: request.stepNumber, requestNumber: request.number, assembly, context, preStep };
+        const result = await respond(prepared, steerMessages);
+        if (!result.blocked) current.step = prepared;
+        return result;
       } finally {
         if (!current.step) toolSet.dispose();
       }
+    });
+
+    const admit = (request, signal) => inTurn(request, signal, async (current, check) => {
+      const step = current.step;
+      if (request.number !== step?.pending?.number) {
+        throw new Error('The native DSH request has no pending context admission.');
+      }
+      const { history, steerMessages, startsSeries, system } = step.pending;
+      const route = request.request;
+      if (Boolean(route?.startsSeries) !== startsSeries
+          || (route && route.model !== step.context.modelSelection.model)) {
+        throw new Error('The native DSH route does not match the prepared request series.');
+      }
+      step.pending = undefined;
+      try {
+        for (const message of steerMessages) {
+          if (current.projectedSteering.has(message.id)) continue;
+          agent.session.append('user/message', message, append);
+          current.projectedSteering.add(message.id);
+        }
+        if (route) {
+          projectRequest(requestProjection, route, (type, data) => agent.session.append(type, data), resumedRequest);
+          resumedRequest = false;
+        }
+        for (const message of history) {
+          agent.session.append('user/message', message, append);
+          contextIds.add(message.id);
+          if (message.source.kind === RUNTIME_CONTEXT) retainedRuntime = inputText(message);
+        }
+        await barrier();
+        check();
+        step.admitted = true;
+        step.admittedNumber = request.number;
+        step.system = system;
+        return true;
+      } catch (error) {
+        current.broken = true;
+        throw error;
+      }
+    });
+
+    const compactionPolicy = (request, signal) => inTurn(request, signal, async (_current, check) => {
+      const { trigger, capacity, protocolPressure, omittedTurns } = request;
+      const history = trigger === 'history-omission';
+      if (!['pressure', 'context-overflow', 'history-omission'].includes(trigger) || !capacity
+          || !Number.isSafeInteger(protocolPressure) || protocolPressure < 0
+          || (history ? !Number.isSafeInteger(omittedTurns) || omittedTurns < 1 : omittedTurns != null)) {
+        throw new Error('Invalid native DSH compaction proposal.');
+      }
+      const policy = await dispatch.waterfall('agent/compaction-policy', {
+        trigger, capacity: Object.freeze({ ...capacity }), protocolPressure, signal,
+        ...(history && { omittedTurns }),
+      }, () => Promise.resolve('use-native'));
+      check();
+      if (policy !== 'use-native' && policy !== 'defer') return null;
+      await barrier();
+      check();
+      return policy;
+    });
+
+    const modelStream = (request, signal) => inTurn(request, signal, async (current, check) => {
+      const step = current.step;
+      if (!primary || request.number !== step?.admittedNumber || step.streamedNumber === request.number) {
+        throw new Error('The primary model stream does not name an unused admitted request.');
+      }
+      step.streamedNumber = request.number;
+      const { provider, model } = step.context.modelSelection;
+      const call = operation => {
+        check();
+        return primary({ grant: journal.grant, sessionId: agent.id,
+          run: { id: request.run, message: request.message }, id: request.id, operation }, signal);
+      };
+      const options = {
+        provider, model, sessionId: agent.id, signal, tools: step.schemas,
+        messages: primaryMessages(agent.session, step.system),
+        ...(request.maxTokens !== null && { maxTokens: request.maxTokens }),
+      };
+      const reply = await nativeWork.run({ ...nativeWork.getStore(), primary: options },
+        () => runPrimaryStream(agent.ctx.get('llm'), options, call));
+      await barrier();
+      check();
+      return reply;
     });
 
     const execute = (request, signal) => inTurn(request, signal, async (current, check) => {
@@ -389,6 +582,7 @@ export async function installNativeFactory(root, native, pipeline) {
       stop({ kind: 'disposed' }, { keepInbox: !published });
       await publication.promise;
       await work;
+      await maintenance?.done.promise;
       try {
         if (published) await barrier().catch(error => dispatch.emit('agent/error', { agent, turn, step: 0, error }));
         await scope.dispose();
@@ -413,6 +607,7 @@ export async function installNativeFactory(root, native, pipeline) {
     };
 
     const stop = (cause, { keepInbox = false } = {}) => {
+      maintenance?.abort.abort(cause);
       if (input && !input.cause) {
         input.cause = cause;
         waking = false;
@@ -469,6 +664,7 @@ export async function installNativeFactory(root, native, pipeline) {
         const primary = followup ? inputs.at(-1) : inputs[0];
         const current = {
           message: primary.message, steering: new Map(), settled: new Set(),
+          projectedSteering: new Set(),
           offered: claimed.map(({ message }) => structuredClone(message)),
           admitted: Promise.withResolvers(),
         };
@@ -520,7 +716,10 @@ export async function installNativeFactory(root, native, pipeline) {
           for (const item of result.steering ?? []) {
             const accepted = current.steering.get(item.message);
             if (!accepted || item.state === 'pending' || item.state === 'delivering') continue;
-            if (item.state === 'applied') agent.session.append('user/message', accepted, append);
+            if (item.state === 'applied' && !current.projectedSteering.has(item.message)) {
+              agent.session.append('user/message', accepted, append);
+              current.projectedSteering.add(item.message);
+            }
             current.steering.delete(item.message);
             current.settled.add(item.message);
           }
@@ -545,7 +744,7 @@ export async function installNativeFactory(root, native, pipeline) {
     }
 
     const wake = () => {
-      if (!published || disposed || work || !waking) return;
+      if (!published || disposed || work || maintenance || !waking) return;
       status('running');
       work = drive().catch(error => {
         dispatch.emit('agent/error', { agent, turn, step: 0, error });
@@ -561,8 +760,10 @@ export async function installNativeFactory(root, native, pipeline) {
     agent.send = (message, target, wakeup) => {
       if (disposed) throw new Error('The native DSH agent was disposed.');
       const text = inputText(message);
+      if (contextIds.has(message.id)) throw new Error('This DSH message ID already owns request context.');
       if (target !== 'next-turn' && target !== 'next-step') throw new Error('Invalid DSH inbox target.');
-      const acceptedTarget = wakeup && input?.cause ? 'next-turn' : target;
+      const acceptedTarget = wakeup && (input?.cause || maintenance?.abort.signal.aborted)
+        ? 'next-turn' : target;
       const activeStep = acceptedTarget === 'next-step' && input && !input.cause;
       if (restored.has(message.id)) {
         if (restored.get(message.id) !== text) throw new Error('This DSH message ID already owns different input.');
@@ -579,8 +780,68 @@ export async function installNativeFactory(root, native, pipeline) {
     agent.steer = message => agent.send(message, 'next-step', true);
     agent.inject = message => agent.send(message, 'next-step', false);
     agent.cancel = stop;
-    agent.whenIdle = async () => { while (work) await work; };
-    agent.runMaintenance = () => unsupported('maintenance');
+    agent.whenIdle = async () => {
+      while (work || maintenance) await (work ?? maintenance.done.promise);
+    };
+    agent.runMaintenance = task => {
+      if (disposed || maintenance || work || agent.status !== 'idle') {
+        throw new Error('This DSH agent already has active work or is disposed.');
+      }
+      if (typeof task !== 'function') throw new TypeError('DSH maintenance needs a callback.');
+      const claim = { abort: new AbortController(), done: Promise.withResolvers() };
+      maintenance = claim;
+      const signal = claim.abort.signal;
+      const proof = { ...journal, id: randomUUID() };
+      const call = (operation, signal) => native('maintenance', { ...proof, operation }, signal);
+      const watch = new AbortController();
+      return (async () => {
+        let admitted = false;
+        let success = false;
+        let released = true;
+        let watching;
+        try {
+          admitted = await call({ kind: 'begin' }, signal) === true;
+          if (!admitted) throw new Error('Dolores did not admit DSH maintenance.');
+          signal.throwIfAborted();
+          watching = (async () => {
+            try {
+              while (!signal.aborted) {
+                await wait(100, undefined, { signal: watch.signal });
+                if (await call({ kind: 'status' }, watch.signal) !== true) {
+                  throw new Error('Dolores ended DSH maintenance.');
+                }
+              }
+            } catch (cause) {
+              if (!watch.signal.aborted) claim.abort.abort(cause);
+            }
+          })();
+          const result = await nativeWork.run({ signal, maintenance: proof.id }, () => task(signal));
+          signal.throwIfAborted();
+          await barrier();
+          signal.throwIfAborted();
+          success = true;
+          return result;
+        } finally {
+          watch.abort();
+          await watching;
+          try {
+            const result = await call({ kind: 'finish', success, cancelled: signal.aborted });
+            released = result?.released === true;
+            if (result?.cancelled) claim.abort.abort(new Error('Dolores ended DSH maintenance.'));
+          } catch {
+            // A canceled begin could have committed before its response.
+            // The same claim ID makes cleanup safe without replaying the task.
+            released = !admitted && !signal.aborted;
+          } finally {
+            maintenance = undefined;
+            claim.done.resolve();
+            if (released && agent.inbox.hasPending) wake();
+          }
+          if (!released) throw new Error('Dolores could not confirm DSH maintenance settlement. Inspect the saved run before retrying.');
+          if (success) signal.throwIfAborted();
+        }
+      })();
+    };
     Object.defineProperty(agent, 'model', { get: () => unsupported('model selection') });
 
     try {
@@ -596,7 +857,7 @@ export async function installNativeFactory(root, native, pipeline) {
       setup?.commit();
       detachAgent = agents.enter(agent);
       await agents.announce(agent, origin, options.signal);
-      runs.set(journal.segment, { prompt: assemble, tool: execute });
+      runs.set(journal.segment, { prompt: assemble, admit, compactionPolicy, modelStream, tool: execute });
       published = true;
       wake();
       return { agent, dispose };
@@ -611,5 +872,6 @@ export async function installNativeFactory(root, native, pipeline) {
 
   await root.plugin(NativeFactory);
   root.get('agents').setFactory(root.get('doloresAgentFactory'));
-  return { prompt: route('prompt'), tool: route('tool') };
+  return { prompt: route('prompt'), admit: route('admit'), compactionPolicy: route('compactionPolicy'),
+    modelStream: route('modelStream'), tool: route('tool') };
 }

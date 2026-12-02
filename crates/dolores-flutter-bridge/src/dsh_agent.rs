@@ -28,6 +28,7 @@ pub(super) struct Port<'a> {
     lifetime: tokio_util::sync::CancellationToken,
     prompt_client: Option<dsh_transport::Client>,
     model_job: std::sync::Mutex<Option<crate::dsh_model::Job>>,
+    maintenance: std::sync::Mutex<Option<crate::dsh_maintenance::Lease>>,
 }
 
 #[derive(Deserialize)]
@@ -160,6 +161,7 @@ impl<'a> Port<'a> {
             lifetime: tokio_util::sync::CancellationToken::new(),
             prompt_client: None,
             model_job: Default::default(),
+            maintenance: Default::default(),
         };
         value.current()?;
         Ok(value)
@@ -558,8 +560,33 @@ impl<'a> Port<'a> {
     pub fn answer(&self, request: dsh_transport::Request) {
         use dsh_transport::ServiceError::UnknownMethod;
         let outcome = match request.method.as_str() {
+            "native.agent.maintenance" => {
+                parsed::<crate::dsh_maintenance::Request>(&request.payload)
+                    .and_then(|args| self.maintenance_request(args, &request.cancel))
+            }
             "native.model.request" => parsed::<crate::dsh_model::Request>(&request.payload)
                 .and_then(|args| self.model_request(args, &request.cancel)),
+            "native.model.primary" => parsed::<crate::dsh_primary::Request>(&request.payload)
+                .and_then(|args| {
+                    self.authorize(&args.grant, &args.session_id)?;
+                    self.current()?;
+                    let parent = self.model_parent(args.run)?;
+                    let binding = parent
+                        .dsh_prompt
+                        .get()
+                        .ok_or("The DSH primary route is unavailable.")?;
+                    binding.guard.recheck()?;
+                    let slot = binding
+                        .primary
+                        .lock()
+                        .map_err(|_| "DSH stream owner is unavailable.")?;
+                    if request.cancel.is_cancelled() || self.lifetime.is_cancelled() {
+                        return Err("DSH stream was stopped.".into());
+                    }
+                    slot.as_ref()
+                        .ok_or("The DSH stream has ended.")?
+                        .respond(&args.id, args.operation)
+                }),
             "native.storage.apply" => parsed::<Storage>(&request.payload).and_then(|args| {
                 self.authorize(&args.grant, &args.session_id)?;
                 self.current()?;
@@ -662,6 +689,10 @@ impl<'a> Port<'a> {
                     .map_err(|_| "DSH event owner unavailable.")?;
                 if current.as_deref() == Some(&args.segment) {
                     *current = None;
+                    self.maintenance
+                        .lock()
+                        .map_err(|_| "DSH maintenance owner is unavailable.")?
+                        .take();
                 }
                 Ok(Value::Null)
             }),
@@ -739,6 +770,60 @@ impl<'a> Port<'a> {
         }
     }
 
+    fn maintenance_request(
+        &self,
+        args: crate::dsh_maintenance::Request,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Value, String> {
+        use crate::dsh_maintenance::{Lease, Operation};
+        self.authorize(&args.grant, &args.session_id)?;
+        self.with_journal(&args.segment, |_| {
+            let mut current = self
+                .maintenance
+                .lock()
+                .map_err(|_| "DSH maintenance owner is unavailable.")?;
+            if let Operation::Finish { success, cancelled } = args.operation {
+                let Some(lease) = current.as_mut() else {
+                    return Ok(json!({"released":true,"cancelled":true}));
+                };
+                if lease.id != args.id {
+                    return Err("This DSH maintenance claim is no longer active.".into());
+                }
+                if cancelled || self.current().is_err() {
+                    lease.cancel.cancel();
+                }
+                let cancelled = lease.finish(success)?;
+                current.take();
+                return Ok(json!({"released":true,"cancelled":cancelled}));
+            }
+            self.current()?;
+            if cancel.is_cancelled() {
+                return Err("DSH maintenance was stopped.".into());
+            }
+            if let Operation::Status = args.operation {
+                return Ok(Value::Bool(current.as_ref().is_some_and(|lease| {
+                    lease.id == args.id && !lease.cancel.is_cancelled()
+                })));
+            }
+            if current.is_some() || args.id.len() != 36 || uuid::Uuid::parse_str(&args.id).is_err()
+            {
+                return Err("This DSH maintenance claim is invalid or busy.".into());
+            }
+            let lease = Lease::begin(
+                self.engine,
+                self.model_guard()?,
+                args.id,
+                self.lifetime.child_token(),
+            )?;
+            self.current()?;
+            if cancel.is_cancelled() {
+                return Err("DSH maintenance was stopped before admission.".into());
+            }
+            *current = Some(lease);
+            Ok(Value::Bool(true))
+        })
+    }
+
     fn model_request(
         &self,
         args: crate::dsh_model::Request,
@@ -762,8 +847,8 @@ impl<'a> Port<'a> {
         }
         match args.request {
             Operation::Describe => {
-                let parent = args.run.map(|run| self.model_parent(run)).transpose()?;
-                dsh_model::describe(self.engine, &self.session, parent.as_deref())
+                let parent = self.auxiliary_parent(args.run, args.maintenance)?;
+                dsh_model::describe(self.engine, &self.session, parent.as_ref())
             }
             Operation::Poll { id } => {
                 let current = job
@@ -783,29 +868,11 @@ impl<'a> Port<'a> {
                 if job.is_some() {
                     return Err("Finish or stop the current DSH model request first.".into());
                 }
-                let parent = args.run.map(|run| self.model_parent(run)).transpose()?;
+                let parent = self.auxiliary_parent(args.run, args.maintenance)?;
                 let (guard, cancel) = if let Some(parent) = &parent {
-                    let binding = parent
-                        .dsh_prompt
-                        .get()
-                        .ok_or("The DSH parent route is unavailable.")?;
-                    (binding.guard.clone(), binding.children.child_token())
+                    (parent.guard.clone(), parent.cancel.child_token())
                 } else {
-                    let permissions = self
-                        .engine
-                        .store
-                        .scoped_settings(dolores_core::SettingsScope::Thread, &self.session)?;
-                    (
-                        std::sync::Arc::new(crate::permissions::PermissionGuard {
-                            store: self.engine.store.clone(),
-                            session: self.session.clone(),
-                            revision: permissions.revision,
-                            policy: permissions.patch.permissions.unwrap_or_default(),
-                            installation: Some((self.installation.clone(), self.revision)),
-                            dependencies: self.dependencies.clone(),
-                        }),
-                        self.lifetime.child_token(),
-                    )
+                    (self.model_guard()?, self.lifetime.child_token())
                 };
                 *job = Some(dsh_model::start(
                     self.engine,
@@ -824,6 +891,44 @@ impl<'a> Port<'a> {
                 Ok(Value::Null)
             }
             Operation::Stop { .. } => unreachable!(),
+        }
+    }
+
+    fn model_guard(&self) -> Result<std::sync::Arc<crate::permissions::PermissionGuard>, String> {
+        let permissions = self
+            .engine
+            .store
+            .scoped_settings(dolores_core::SettingsScope::Thread, &self.session)?;
+        Ok(std::sync::Arc::new(crate::permissions::PermissionGuard {
+            store: self.engine.store.clone(),
+            session: self.session.clone(),
+            revision: permissions.revision,
+            policy: permissions.patch.permissions.unwrap_or_default(),
+            installation: Some((self.installation.clone(), self.revision)),
+            dependencies: self.dependencies.clone(),
+        }))
+    }
+
+    fn auxiliary_parent(
+        &self,
+        run: Option<ScopedRun>,
+        maintenance: Option<String>,
+    ) -> Result<Option<crate::dsh_model::Parent>, String> {
+        match (run, maintenance) {
+            (Some(run), None) => crate::dsh_model::Parent::turn(self.model_parent(run)?).map(Some),
+            (None, Some(id)) => {
+                let current = self
+                    .maintenance
+                    .lock()
+                    .map_err(|_| "DSH maintenance owner is unavailable.")?;
+                let lease = current
+                    .as_ref()
+                    .filter(|lease| lease.id == id && !lease.cancel.is_cancelled())
+                    .ok_or("The DSH maintenance parent has ended.")?;
+                lease.model_parent.clone().map(Some)
+            }
+            (None, None) => Ok(None),
+            (Some(_), Some(_)) => Err("A DSH model job must have a single native parent.".into()),
         }
     }
 

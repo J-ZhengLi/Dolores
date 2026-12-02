@@ -248,6 +248,34 @@ fn context() -> Vec<Message> {
 
 #[tokio::test]
 async fn generation_retry_preserves_effects_partial_evidence_and_cumulative_attempts() {
+    #[derive(Default)]
+    struct RecordingPrompt(std::sync::Mutex<Vec<(usize, usize)>>);
+
+    #[async_trait]
+    impl StepPrompt for RecordingPrompt {
+        fn check(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn prepare(
+            &self,
+            number: usize,
+            step: usize,
+            steering: &[conversation::InputOrigin],
+            after_compaction: bool,
+            _: CancellationToken,
+        ) -> Result<PromptContribution, String> {
+            assert!(steering.is_empty());
+            assert!(!after_compaction);
+            self.0.lock().unwrap().push((number, step));
+            Ok(PromptContribution {
+                system: String::new(),
+                context: String::new(),
+                tools: vec![],
+            })
+        }
+    }
+
     for (failures, cap, expected_calls, paused) in [
         (1, None, 3, false),
         (9, None, 4, true),
@@ -265,7 +293,8 @@ async fn generation_retry_preserves_effects_partial_evidence_and_cumulative_atte
         };
         let shared = Arc::new(SharedTaskBudget::new(budget));
         let (events, mut rx) = mpsc::channel(256);
-        let reply = run_agent_with_shared_budget(
+        let prompt = RecordingPrompt::default();
+        let reply = run_agent_with_step_prompt(
             &p,
             context(),
             &[effect.clone() as Arc<dyn ToolPlugin>],
@@ -275,12 +304,19 @@ async fn generation_retry_preserves_effects_partial_evidence_and_cumulative_atte
             budget,
             shared.clone(),
             false,
+            Some(&prompt),
         )
         .await
         .unwrap();
         assert_eq!(p.calls.load(Ordering::SeqCst), expected_calls);
         assert_eq!(shared.usage().model_calls, expected_calls);
         assert_eq!(reply.summary.model_calls, expected_calls);
+        assert_eq!(
+            *prompt.0.lock().unwrap(),
+            (1..=expected_calls)
+                .map(|number| (number, number.min(2)))
+                .collect::<Vec<_>>()
+        );
         assert_eq!(
             effect.0.load(Ordering::SeqCst),
             1,

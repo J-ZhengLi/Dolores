@@ -57,25 +57,37 @@ class NativeUnit {
 
 class NativeBackend {
   #units = new Map();
+  #migrations = new Map();
   #closing;
   #lifetime = new AbortController();
   #authority;
   #native;
-  kv = { open: descriptor => this.#open(descriptor) };
+  kv = {
+    open: descriptor => this.#open(descriptor),
+    inspectMigration: descriptor => this.#apply(this.#descriptor(descriptor), { kind: 'inspectMigration' }),
+    migrate: (descriptor, from, snapshot) => this.#migrate(descriptor, from, snapshot),
+  };
 
   constructor(authority, native) {
     this.#authority = { grant: authority.grant, sessionId: authority.sessionId };
     this.#native = native;
   }
 
-  async #open({ name, version, tables, hasGlobal, compatibleVersions }) {
+  #descriptor({ name, version, tables, hasGlobal, compatibleVersions }) {
     if (this.#closing) throw unavailable();
-    if (!UNIT_NAME_RE.test(name) || this.#units.has(name)) {
+    if (typeof name !== 'string' || !UNIT_NAME_RE.test(name)) throw new TypeError('Invalid DSH storage unit.');
+    return { name, version, tables: [...tables], hasGlobal, compatibleVersions: [...compatibleVersions ?? []] };
+  }
+
+  async #open(descriptor) {
+    const declared = this.#descriptor(descriptor);
+    const { name } = declared;
+    if (this.#units.has(name) || this.#migrations.has(name)) {
       throw new Error('Invalid or already open DSH storage unit.');
     }
     if (this.#units.size >= 32) throw new Error('Close a DSH storage unit before opening another.');
     const unit = new NativeUnit(
-      { name, version, tables: [...tables], hasGlobal, compatibleVersions: [...compatibleVersions ?? []] },
+      declared,
       (unit, operation) => this.#apply(unit, operation),
       () => { this.#units.delete(name); },
     );
@@ -86,6 +98,25 @@ class NativeBackend {
     } catch (error) {
       await unit.close();
       throw error;
+    }
+  }
+
+  async #migrate(descriptor, from, snapshot) {
+    const declared = this.#descriptor(descriptor);
+    const { name } = declared;
+    if (this.#units.has(name) || this.#migrations.has(name)) {
+      throw new Error('Close the DSH unit before migrating it.');
+    }
+    const value = snapshotJsonValue(snapshot);
+    if (value === undefined) throw new TypeError('DSH migration requires lossless JSON.');
+    const work = this.#apply(declared, {
+      kind: 'migrate', fromVersion: from.version, expectedDigest: from.digest, snapshot: value,
+    });
+    this.#migrations.set(name, work);
+    try {
+      return await work;
+    } finally {
+      this.#migrations.delete(name);
     }
   }
 
@@ -115,7 +146,10 @@ class NativeBackend {
   close() {
     if (!this.#closing) {
       this.#lifetime.abort();
-      this.#closing = Promise.all([...this.#units.values()].map(unit => unit.close())).then(() => {});
+      this.#closing = Promise.all([
+        ...[...this.#units.values()].map(unit => unit.close()),
+        ...[...this.#migrations.values()].map(work => work.catch(() => {})),
+      ]).then(() => {});
     }
     return this.#closing;
   }

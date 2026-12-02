@@ -43,30 +43,32 @@ and version boundaries.
 
 ## Resume HC07
 
-1. Verify the draft pre-step bridge. It forwards the native step number,
-   calls the scoped Cordis `agent/pre-step` waterfall, and maps bounded text
-   additions into attributed native request context. It refuses input
-   removal or replacement, unsupported request-series changes, and rejected
-   steps. The checkpoint includes a fixture for added context, rejected rewrite,
-   installation isolation, and cancellation. These HC07 source changes have
-   passed a whitespace check. The changed JS and Rust runtime fixtures have
-   yet to run together.
-2. Compare with the pinned upstream hook semantics before expanding it.
-   The draft offers initial input on step one and an empty list on later
-   steps. The native model loop also admits steering, retries and compaction.
-   Verify actual step ordering, offered steering, strict capacity checks,
-   cancellation and native receipt behavior before claiming HC07.1. DS Bot
-   uses rejects for handoffs and uses compaction together with session surface
-   changes. Those paths need their own native semantics and fixtures.
+1. Continue from the [pre-step checkpoint](hc07.md#pre-step-checkpoint).
+   The bridge forwards the native step number and maps bounded text additions
+   to attributed request context. It records expected refusals in the native
+   run receipt. The Windows fixture exercises hook ordering, preserved input,
+   overflow, installation isolation and cancellation. Active steering comes from
+   committed inbox references. Retries with the same input batch reuse the hook
+   decision and tool set.
+2. Continue the context and compaction boundary. The bridge offers default
+   runtime-context snapshots, projects admitted context from native receipts and
+   lets a scoped policy defer automatic summaries for in-run recovery and
+   initial saved-history omission within native limits.
+   Request-series boundaries now follow admitted hook decisions and native
+   recovery. The pinned DSH compaction methods still need native surface and
+   recovery receipts. DS Bot also uses rejects for handoffs.
 3. Continue the unchanged DS Bot 0.2.3 preflight. Its original archive installs
    in an isolated profile. Service start currently fails while parsing the
    patch's `web` host configuration row. Design a bounded host override through
    native capabilities. Then exercise `sessionController`, `sessionTitle` and
    `workspaceRegistry` through native authority. The exact upstream package and
    source links are in the [preflight note](hc07.md#unchanged-ds-bot-preflight).
-4. Keep HC07's remaining gates open for attributed model middleware, workspace
-   and session workflows, state/memory, unchanged DS Bot workflows, two more
-   independent packages, and version update/rollback. Finish the
+4. HC07.2 covers attributed auxiliary jobs and the primary `llm/stream`
+   waterfall. The idle agent maintenance claim has native admission,
+   cancellation, and attributed model jobs for the compaction work. Continue
+   the workspace and session workflows, state and memory,
+   unchanged DS Bot workflows, two independent packages, and version
+   update and rollback. Finish the
    [HC08 integrated Windows matrix](hc08.md) after HC07. Keep the existing
    one-completed-batch-per-commit policy.
 

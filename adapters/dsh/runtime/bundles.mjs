@@ -385,6 +385,7 @@ export function mountService(root, baseline, initialize = async () => {}, finish
     unguard();
     hook.deregister();
   };
-  return { mount, unmount, prompt: route('prompt'), tool: route('tool'), deliver: route('deliver'),
+  return { mount, unmount, prompt: route('prompt'), admit: route('admit'), tool: route('tool'), deliver: route('deliver'),
+    compactionPolicy: route('compactionPolicy'), modelStream: route('modelStream'),
     channelStatus: route('channelStatus'), channelTarget: route('channelTarget'), close };
 }

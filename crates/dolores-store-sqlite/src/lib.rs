@@ -39,7 +39,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const SCHEMA_VERSION: i64 = 63;
+pub const SCHEMA_VERSION: i64 = 64;
 pub struct SqliteStore {
     connection: Mutex<Connection>,
 }
@@ -365,6 +365,9 @@ impl SqliteStore {
         }
         if version < 63 {
             web_panel::migrate(&connection)?;
+        }
+        if version < 64 {
+            plugin_state::retain_versions(&connection)?;
         }
         Ok(Self {
             connection: Mutex::new(connection),

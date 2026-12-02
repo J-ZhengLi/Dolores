@@ -704,6 +704,12 @@ impl SqliteStore {
              AND json_extract(data,'$.run')=?2 AND json_extract(data,'$.origin.source.kind')='plugin'
              ORDER BY position",
         ).map_err(storage_error)?;
+        let mut admitted_context = connection
+            .prepare(
+                "SELECT json_extract(data,'$.data') FROM run_events WHERE run_id=?1
+             AND json_extract(data,'$.kind')='dshContextAdmitted' ORDER BY sequence",
+            )
+            .map_err(storage_error)?;
         let mut history = Vec::new();
         let mut history_bytes = 0;
         const HISTORY_BYTES: usize = 512 * 1024;
@@ -736,6 +742,9 @@ impl SqliteStore {
             };
             let mut bytes =
                 serde_json::to_vec(&messages).map_err(storage_error)?.len() + text.len();
+            let mut context_times = std::collections::BTreeMap::new();
+            let mut requests = vec![];
+            let mut applied_messages = std::collections::VecDeque::new();
             let mut applied = steering
                 .query(params![lease.execution.session, lease.execution.run])
                 .map_err(storage_error)?;
@@ -759,8 +768,67 @@ impl SqliteStore {
                 if bytes + history_bytes > HISTORY_BYTES {
                     break;
                 }
-                messages.push(message);
+                applied_messages.push_back((origin.message, message));
             }
+            let mut admissions = admitted_context
+                .query([&lease.execution.run])
+                .map_err(storage_error)?;
+            let mut last_number = 0;
+            while let Some(row) = admissions.next().map_err(storage_error)? {
+                if bytes + history_bytes > HISTORY_BYTES {
+                    break;
+                }
+                let data: String = row.get(0).map_err(storage_error)?;
+                let admission: dolores_core::conversation::AdmittedPluginContext =
+                    serde_json::from_str(&data).map_err(storage_error)?;
+                if admission.number <= last_number {
+                    return Err("DSH context admissions are out of request order.".into());
+                }
+                last_number = admission.number;
+                for id in admission.steering {
+                    let Some((message, original)) = applied_messages.pop_front() else {
+                        return Err(
+                            "A DSH context admission has no applied steering receipt.".into()
+                        );
+                    };
+                    if message != id {
+                        return Err(
+                            "A DSH context admission does not match the steering receipt order."
+                                .into(),
+                        );
+                    }
+                    messages.push(original);
+                }
+                if let Some(request) = admission.request {
+                    bytes += serde_json::to_vec(&request).map_err(storage_error)?.len() + 64;
+                    if bytes + history_bytes > HISTORY_BYTES {
+                        break;
+                    }
+                    requests.push(dolores_core::conversation::PluginHistoryRequest {
+                        position: messages.len(),
+                        time: admission.time,
+                        request,
+                    });
+                }
+                for message in admission.messages {
+                    let id = message["id"]
+                        .as_str()
+                        .ok_or("DSH context history has no identity.")?;
+                    bytes +=
+                        serde_json::to_vec(&message).map_err(storage_error)?.len() + id.len() + 30;
+                    if bytes + history_bytes > HISTORY_BYTES {
+                        break;
+                    }
+                    if context_times
+                        .insert(id.to_owned(), admission.time)
+                        .is_some()
+                    {
+                        return Err("A DSH context message has more than one admission.".into());
+                    }
+                    messages.push(message);
+                }
+            }
+            messages.extend(applied_messages.into_iter().map(|(_, message)| message));
             history_bytes += bytes;
             if history_bytes > HISTORY_BYTES {
                 if history.is_empty() {
@@ -773,6 +841,8 @@ impl SqliteStore {
                 text,
                 created_at,
                 messages,
+                context_times,
+                requests,
             });
         }
         Ok(history)

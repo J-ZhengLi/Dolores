@@ -609,6 +609,11 @@ impl PromptContribution {
     }
 }
 
+pub type ModelTurnFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<AgentTurn, String>> + Send + 'a>>;
+pub type ModelTurnSource<'a> =
+    Box<dyn FnOnce(mpsc::Sender<String>, CancellationToken) -> ModelTurnFuture<'a> + Send + 'a>;
+
 #[async_trait]
 pub trait StepPrompt: Send + Sync {
     fn check(&self) -> Result<(), String>;
@@ -628,6 +633,18 @@ pub trait StepPrompt: Send + Sync {
             return Err("Response stopped.".into());
         }
         self.check()
+    }
+
+    /// Run the admitted generation. The source can be consumed at most once
+    /// and already has the native route, tool set, context and budget.
+    async fn model_turn(
+        &self,
+        _number: usize,
+        source: ModelTurnSource<'_>,
+        text: mpsc::Sender<String>,
+        cancel: CancellationToken,
+    ) -> Result<AgentTurn, String> {
+        source(text, cancel).await
     }
 
     /// An installation can defer automatic recovery. Native bounds remain in
@@ -1114,30 +1131,44 @@ pub async fn run_agent_with_step_prompt(
             }
         }
         let turn = {
-            let request = async {
-                if buffered_responses {
-                    let turn = provider
-                        .tool_turn(&request_messages, &specs, cancel.clone())
-                        .await?;
-                    if !turn.content.is_empty() {
-                        tokio::select! { biased;
-                            _ = cancel.cancelled() => return Err("Response stopped.".into()),
-                            result = text.send(turn.content.clone()) => result.map_err(|_| "Conversation window closed.")?,
+            let diagnostics = diagnostics.clone();
+            let source = |text: mpsc::Sender<String>,
+                          cancel: CancellationToken|
+             -> ModelTurnFuture<'_> {
+                Box::pin(async move {
+                    if buffered_responses {
+                        let turn = provider
+                            .tool_turn(&request_messages, &specs, cancel.clone())
+                            .await?;
+                        if !turn.content.is_empty() {
+                            tokio::select! { biased;
+                                _ = cancel.cancelled() => return Err("Response stopped.".into()),
+                                result = text.send(turn.content.clone()) => result.map_err(|_| "Conversation window closed.")?,
+                            }
                         }
+                        Ok(turn)
+                    } else {
+                        provider
+                            .stream_tool_turn_with_diagnostics(
+                                &request_messages,
+                                &specs,
+                                text,
+                                activity,
+                                thinking,
+                                diagnostics.clone(),
+                                cancel.clone(),
+                            )
+                            .await
                     }
-                    Ok(turn)
-                } else {
-                    provider
-                        .stream_tool_turn_with_diagnostics(
-                            &request_messages,
-                            &specs,
-                            text,
-                            activity,
-                            thinking,
-                            diagnostics.clone(),
-                            cancel.clone(),
-                        )
+                })
+            };
+            let request = async {
+                if let Some(prompt) = step_prompt {
+                    prompt
+                        .model_turn(number, Box::new(source), text, cancel.clone())
                         .await
+                } else {
+                    source(text, cancel.clone()).await
                 }
             };
             tokio::pin!(request);
