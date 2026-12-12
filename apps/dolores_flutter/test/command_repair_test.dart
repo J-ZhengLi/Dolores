@@ -145,6 +145,9 @@ void main() {
         'Verification incomplete',
       );
       expect(toolStatus({...receipt(), 'status': 'denied'}), 'denied');
+      final withdrawn = {...receipt(exit: 0), 'status': 'superseded'};
+      expect(toolStatus(withdrawn), 'superseded');
+      expect(missingCommandCheck([edit, withdrawn]), isTrue);
       for (final supervised in [false, true]) {
         final result = {
           'reason': 'completed',

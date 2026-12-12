@@ -277,7 +277,7 @@ bool missingCommandCheck(Iterable<dynamic> records) {
       unchecked = true;
     } else if ((r['name'] == 'run_command' || r['name'] == 'command_session') &&
         r['command'] != null &&
-        !['denied', 'blocked', 'error'].contains(r['status'])) {
+        !['denied', 'blocked', 'superseded', 'error'].contains(r['status'])) {
       unchecked = false;
     }
   }
@@ -321,7 +321,7 @@ String toolStatus(dynamic record) {
   }
   final supervised = record['name'] == 'command_session';
   if ((!supervised && record['name'] != 'run_command') ||
-      ['denied', 'blocked', 'error'].contains(record['status'])) {
+      ['denied', 'blocked', 'superseded', 'error'].contains(record['status'])) {
     return '${record['status']}';
   }
   try {

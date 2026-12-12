@@ -75,10 +75,10 @@ pub fn unresolved_commands(records: &[ToolRecord]) -> Vec<CommandSpec> {
     let mut pending = Vec::new();
     let mut sessions = std::collections::HashMap::<String, (CommandSpec, bool)>::new();
     for record in records {
+        if matches!(record.status.as_str(), "denied" | "blocked" | "superseded") {
+            continue;
+        }
         if record.name == "command_session" {
-            if matches!(record.status.as_str(), "denied" | "blocked") {
-                continue;
-            }
             let value =
                 serde_json::from_str::<serde_json::Value>(&record.content).unwrap_or_default();
             if let Some(id) = value["session"]["id"].as_str() {
@@ -114,9 +114,6 @@ pub fn unresolved_commands(records: &[ToolRecord]) -> Vec<CommandSpec> {
         let Some(command) = &record.command else {
             continue;
         };
-        if matches!(record.status.as_str(), "denied" | "blocked") {
-            continue;
-        }
         let success = record.status != "error"
             && CommandOutcome::from_content(&record.content) == CommandOutcome::Succeeded;
         if success {
@@ -229,8 +226,14 @@ mod tests {
         ];
         assert_eq!(unresolved_commands(&records).len(), 1);
         records.push(record("check.cjs", 0, "denied"));
+        records.push(record("check.cjs", 0, "superseded"));
         assert_eq!(unresolved_commands(&records).len(), 1);
         records.push(record("check.cjs", 0, "completed"));
         assert!(unresolved_commands(&records).is_empty());
+        let mut proposal = record("never.cjs", 1, "superseded");
+        proposal.content = "Not run: new user steering is pending.".into();
+        assert!(unresolved_commands(&[proposal.clone()]).is_empty());
+        proposal.name = "command_session".into();
+        assert!(unresolved_commands(&[proposal]).is_empty());
     }
 }
