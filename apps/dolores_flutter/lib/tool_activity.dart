@@ -269,19 +269,100 @@ String toolQueryText(dynamic record) {
   return '$label: ${record['query']}';
 }
 
-bool missingCommandCheck(Iterable<dynamic> records) {
+bool missingCommandCheck(Iterable<dynamic> records, {bool summary = false}) {
   var unchecked = false;
   for (final r in records) {
     if ((r['name'] == 'create_text_file' && r['status'] == 'created') ||
         (r['name'] == 'edit_text_file' && r['status'] == 'edited')) {
       unchecked = true;
     } else if ((r['name'] == 'run_command' || r['name'] == 'command_session') &&
-        r['command'] != null &&
+        (summary || r['command'] != null) &&
         !['denied', 'blocked', 'superseded', 'error'].contains(r['status'])) {
       unchecked = false;
     }
   }
   return unchecked;
+}
+
+class WorkResults extends StatelessWidget {
+  const WorkResults({
+    super.key,
+    required this.work,
+    required this.commandReview,
+  });
+  final Map work;
+  final bool commandReview;
+
+  @override
+  Widget build(BuildContext context) {
+    final items = work['items'] as List;
+    final earlier = items.length - 3;
+    Widget line(dynamic item) {
+      final status = switch (item['status']) {
+        'created' => 'Created',
+        'edited' => 'Edited',
+        'completed' => 'Exited 0',
+        'failed' => 'Failed',
+        'denied' => 'Denied',
+        'blocked' => 'Blocked',
+        'superseded' => 'Withdrawn',
+        'error' => 'Error',
+        _ => 'Incomplete',
+      };
+      final target = item['target'] == ''
+          ? toolLabel(item['name'])
+          : item['target'];
+      return Text('$status · $target');
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: DefaultTextStyle.merge(
+        style: TextStyle(
+          color: Theme.of(context).colorScheme.onSurface,
+          fontSize: 13,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Recorded work',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            if (work['omitted'] == true)
+              const Text(
+                'Earlier actions omitted. See Run history for details.',
+              ),
+            if (earlier > 0)
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                dense: true,
+                expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                expandedAlignment: Alignment.centerLeft,
+                title: Text(
+                  earlier == 1
+                      ? '1 earlier action'
+                      : '$earlier earlier actions',
+                ),
+                children: items.take(earlier).map(line).toList(),
+              ),
+            ...items.skip(earlier > 0 ? earlier : 0).map(line),
+            if (work['unresolved'] == true && !commandReview)
+              const Text('A failed or incomplete command still needs review.'),
+            if (missingCommandCheck(items, summary: true))
+              const Text(
+                'No command check recorded after the last file change. Test results are unverified.',
+              )
+            else if (work['unresolved'] != true &&
+                items.any((i) => i['status'] == 'completed'))
+              const Text(
+                'Review the command results to confirm what was tested.',
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 String toolStatus(dynamic record) {
@@ -334,7 +415,8 @@ String toolStatus(dynamic record) {
     }
     if (reason != 'completed' ||
         result['exitCode'] is! int ||
-        (data.containsKey('cleanupComplete') && data['cleanupComplete'] != true) ||
+        (data.containsKey('cleanupComplete') &&
+            data['cleanupComplete'] != true) ||
         (supervised && result['cleanupComplete'] != true) ||
         result['truncated'] is! bool) {
       return 'Verification incomplete';

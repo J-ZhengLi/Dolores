@@ -52,6 +52,7 @@ pub struct Progress(AgentSummary);
 impl Default for Progress {
     fn default() -> Self {
         Self(AgentSummary {
+            work: Default::default(),
             archive: None,
             model_calls: 0,
             usage_by_call: vec![],
@@ -113,8 +114,7 @@ impl Progress {
                 self.0.usage_by_call.clear();
             }
             AgentEvent::ToolResult { record } => {
-                self.0.tools.push(*record.clone());
-                self.0.tool_steps.push(self.0.model_calls);
+                self.0.record_tool(*record.clone(), self.0.model_calls);
             }
             _ => {}
         }
@@ -140,6 +140,15 @@ mod tests {
         }))
         .unwrap();
         let mut progress = Progress::default();
+        progress.record(&AgentEvent::ToolResult {
+            record: Box::new(
+                serde_json::from_value(serde_json::json!({
+                    "callId":"edit", "name":"edit_text_file", "target":"main.rs",
+                    "status":"edited", "content":"private source"
+                }))
+                .unwrap(),
+            ),
+        });
         progress.record(&AgentEvent::TaskSegment {
             archive: dolores_core::TaskArchive {
                 run_id: "fixture".into(),
@@ -151,6 +160,9 @@ mod tests {
             tool_steps: vec![39],
         });
         let paused = progress.paused();
+        let saved = serde_json::to_value(&paused.summary).unwrap();
+        assert_eq!(saved["work"]["items"][0]["target"], "main.rs");
+        assert!(!saved.to_string().contains("private source"));
         assert_eq!(paused.summary.tools[0].call_id, "uncertain");
         assert_eq!(paused.summary.tool_steps, [39]);
         assert_eq!(paused.summary.model_calls, 40);

@@ -230,6 +230,8 @@ pub struct ToolRecord {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSummary {
+    #[serde(default, skip_serializing_if = "crate::WorkSummary::is_empty")]
+    pub work: crate::WorkSummary,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive: Option<TaskArchive>,
     pub model_calls: usize,
@@ -747,6 +749,7 @@ pub async fn run_agent_with_step_prompt(
         })
         .collect();
     let mut summary = AgentSummary {
+        work: Default::default(),
         archive: None,
         model_calls: 0,
         usage_by_call: vec![],
@@ -1593,8 +1596,7 @@ pub async fn run_agent_with_step_prompt(
                     &cancel,
                 )
                 .await?;
-                summary.tools.push(record);
-                summary.tool_steps.push(number);
+                summary.record_tool(record, number);
                 messages.push(AgentMessage {
                     role: "tool".into(),
                     content,
@@ -1977,8 +1979,7 @@ pub async fn run_agent_with_step_prompt(
             {
                 protected_evidence.insert(record.call_id.clone());
             }
-            summary.tools.push(record);
-            summary.tool_steps.push(number);
+            summary.record_tool(record, number);
             if summary
                 .tools
                 .last()

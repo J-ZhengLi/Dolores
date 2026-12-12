@@ -15,7 +15,7 @@ pub(super) fn source(
     store: &dyn SessionStore,
     session: &str,
     id: i64,
-) -> Result<(PausedTask, String), String> {
+) -> Result<(PausedTask, String, dolores_core::WorkSummary), String> {
     let page = store.messages_page(session, None, false, 2)?;
     let last = page
         .items
@@ -29,7 +29,13 @@ pub(super) fn source(
         .as_ref()
         .and_then(|m| m.paused.clone())
         .ok_or("This response is not paused.")?;
-    Ok((paused, last.content.clone()))
+    let work = last
+        .metadata
+        .as_ref()
+        .and_then(|m| m.agent.as_ref())
+        .map(|agent| agent.work.clone())
+        .unwrap_or_default();
+    Ok((paused, last.content.clone(), work))
 }
 
 #[cfg(test)]

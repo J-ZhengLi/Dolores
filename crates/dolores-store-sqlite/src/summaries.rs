@@ -305,6 +305,7 @@ mod tests {
             paused: None,
             agent: Some(dolores_core::AgentSummary {
                 archive: None,
+                work: Default::default(),
                 model_calls: 2,
                 usage_by_call: vec![],
                 tool_steps: vec![],

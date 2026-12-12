@@ -694,7 +694,12 @@ class _ChatPageState extends State<ChatPage> {
                   : 'working',
             ),
           if (!user && !streaming) ...[
-            if (missingCommandCheck([...inheritedTools, ...savedTools]))
+            if (metadata?['agent']?['work'] case final Map work)
+              WorkResults(
+                work: work,
+                commandReview: metadata?['paused']?['reason'] == 'commandReview',
+              )
+            else if (missingCommandCheck([...inheritedTools, ...savedTools]))
               Padding(
                 padding: const EdgeInsets.only(top: 12),
                 child: Text(

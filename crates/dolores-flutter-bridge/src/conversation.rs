@@ -174,7 +174,7 @@ impl Engine {
         }
         if let Some(source_id) = continuation {
             let saved_session = session.as_deref().ok_or("Continue needs a saved chat.")?;
-            let (source, partial) =
+            let (source, partial, _) =
                 continuation::source(self.store.as_ref(), saved_session, source_id)?;
             continuation::validate_input(&input, &source)?;
             source.prompt(&partial)?;
@@ -318,7 +318,7 @@ impl Engine {
             effective.task.check_segment(parent.segments)?;
         }
         if let Some(source_id) = continuation {
-            let (source, _) =
+            let (source, ..) =
                 continuation::source(self.store.as_ref(), session.as_deref().unwrap(), source_id)?;
             if self
                 .store
@@ -1531,7 +1531,7 @@ pub(super) async fn execute(
             );
         }
     }
-    if let Some((paused, partial)) = &prior {
+    if let Some((paused, partial, _)) = &prior {
         context.last_mut().unwrap().content = paused.prompt(partial)?;
     }
     let context = if !tools.is_empty() {
@@ -2098,7 +2098,9 @@ pub(super) async fn execute(
             computer::require_evidence(&reply.summary)?;
         }
         if let Some(owner) = &command_sessions {
-            reply.summary.tools.extend(owner.finish().await?);
+            for record in owner.finish().await? {
+                reply.summary.record_tool(record, reply.summary.model_calls);
+            }
         }
         if reply.pause.is_none() {
             if let Some(runtime) = &codex_hooks {
@@ -2115,15 +2117,19 @@ pub(super) async fn execute(
             }
         }
         let saved = reply.answer.clone();
-        let mut receipts = prior
-            .as_ref()
-            .map(|(p, _)| p.receipts.clone())
-            .unwrap_or_default();
+        let mut receipts = if let Some((paused, _, work)) = &prior {
+            reply.summary.work.prepend(work, &paused.receipts);
+            paused.receipts.clone()
+        } else {
+            Vec::new()
+        };
         receipts.extend(reply.summary.tools.clone());
-        let pause = reply.pause.or_else(|| {
-            (!dolores_core::unresolved_commands(&receipts).is_empty())
-                .then_some(dolores_core::PauseReason::CommandReview)
-        });
+        reply.summary.work.unresolved = !dolores_core::unresolved_commands(&receipts).is_empty();
+        let pause = reply.pause.or(reply
+            .summary
+            .work
+            .unresolved
+            .then_some(dolores_core::PauseReason::CommandReview));
         if let (Some(version), Some(reason)) = (&pinned_mod, &pause) {
             let category = match reason {
                 dolores_core::PauseReason::OutputLimit => 1,
@@ -2140,7 +2146,7 @@ pub(super) async fn execute(
         }
         let mut applied_steering = Vec::new();
         if pause.is_some() {
-            if let Some((previous, _)) = &prior {
+            if let Some((previous, ..)) = &prior {
                 applied_steering.clone_from(&previous.steering);
             }
             if let Some(log) = &log {
@@ -2154,11 +2160,11 @@ pub(super) async fn execute(
             paused: pause.map(|reason| dolores_core::PausedTask {
                 segments: prior
                     .as_ref()
-                    .map_or(1, |(p, _)| p.segments.saturating_add(1)),
+                    .map_or(1, |(p, ..)| p.segments.saturating_add(1)),
                 reason,
                 task: prior
                     .as_ref()
-                    .map(|(p, _)| p.task.clone())
+                    .map(|(p, ..)| p.task.clone())
                     .unwrap_or_else(|| input.clone()),
                 steering: applied_steering,
                 receipts,
@@ -2281,19 +2287,19 @@ pub(super) async fn execute(
         paused: answer.output_limit.then(|| dolores_core::PausedTask {
             segments: prior
                 .as_ref()
-                .map_or(1, |(p, _)| p.segments.saturating_add(1)),
+                .map_or(1, |(p, ..)| p.segments.saturating_add(1)),
             reason: dolores_core::PauseReason::OutputLimit,
             task: prior
                 .as_ref()
-                .map(|(p, _)| p.task.clone())
+                .map(|(p, ..)| p.task.clone())
                 .unwrap_or_else(|| input.clone()),
             steering: prior
                 .as_ref()
-                .map(|(p, _)| p.steering.clone())
+                .map(|(p, ..)| p.steering.clone())
                 .unwrap_or_default(),
             receipts: prior
                 .as_ref()
-                .map(|(p, _)| p.receipts.clone())
+                .map(|(p, ..)| p.receipts.clone())
                 .unwrap_or_default(),
         }),
         model,

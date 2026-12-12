@@ -172,6 +172,9 @@ try:
         paused = messages(work)[-1]
         assert paused['metadata']['paused']['reason'] == 'stepLimit'
         assert len(paused['metadata']['agent']['tools']) == 3
+        edits = paused['metadata']['agent']['work']['items']
+        assert [item['target'] for item in edits] == [f'part-{i}.txt' for i in range(3)]
+        assert all(item['status'] == 'created' for item in edits)
         assert all(((folder / f'part-{i}.txt').exists() for i in range(3))) and (not (folder / 'part-3.txt').exists())
         before = [(folder / f'part-{i}.txt').read_bytes() for i in range(3)]
         start(6, work, 'Continue working on the previous task.', paused['id'])
@@ -179,6 +182,7 @@ try:
         complete = messages(work)[-1]
         assert 'paused' not in complete['metadata']
         assert complete['metadata']['agent']['tools'][0]['name'] == 'read_text_file'
+        assert complete['metadata']['agent']['work']['items'] == edits
         assert before == [(folder / f'part-{i}.txt').read_bytes() for i in range(3)] and (not (folder / 'part-3.txt').exists())
         state_file.write_text(json.dumps({'session': session, 'latest': latest, 'saved': saved, 'work': work}))
         call('setRequestSettings', settings={'maxOutputTokens': None, 'timeoutSeconds': 30})
@@ -214,6 +218,8 @@ try:
         state = json.loads(state_file.read_text())
         session = state['session']
         assert messages(session)[-1] == state['saved']
+        recovered_work = messages(state['work'])[-1]['metadata']['agent']['work']
+        assert [item['target'] for item in recovered_work['items']] == [f'part-{i}.txt' for i in range(3)]
         mode = 'complete'
         start(7, session, 'Continue working on the previous task.', state['latest'])
         assert 'error' not in done(7)

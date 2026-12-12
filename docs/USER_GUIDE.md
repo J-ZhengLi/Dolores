@@ -771,11 +771,17 @@ Back up the data directory while Dolores is closed; copying the database alone d
 
 ## Larger files and command output
 
-After a file edit, saved chat replies flag a missing command check even if the
-model says tests passed. Expand the tool results to inspect the actual checks.
-A command run before the edit cannot verify it. A command run afterward
-still needs review for relevance. A running session, failed cleanup or lost
-output does not establish success.
+**Recorded work** below a saved reply lists recent file edits, command outcomes
+and actions that could not run. It follows the task through **Continue** and
+reopening the chat. Expand earlier actions for up to 24 entries. For complete
+arguments and output, inspect the tool results and **Run history**. Older
+replies can only show the evidence they saved.
+
+Dolores flags a missing command check after a file edit even if the model says
+tests passed. A command started before the edit cannot verify it. **Exited 0**
+means the command finished successfully. Check that it ran the tests you asked
+for. A running session, failed cleanup or lost output leaves verification
+incomplete. A declined or withdrawn proposal counts as no execution.
 
 Dolores pages UTF-8 files by line or byte, including files above 1 MiB and long single lines. Reviewed exact edits retain a separate 1 MiB snapshot allowance. A changed file requires a fresh read and preview. Command cards show requested time/capture limits; defaults remain 30 seconds and 8 KiB. Filling inline capture does not stop the command: complete excess output is saved to a log in Dolores-managed storage outside the working folder. Open that file locally or ask for selected lines. A shortened preview is distinct from an incomplete capture; stopped commands may leave file changes.
 

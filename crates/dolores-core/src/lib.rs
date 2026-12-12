@@ -47,6 +47,8 @@ pub use settings::*;
 mod permissions;
 pub use permissions::*;
 mod command_outcome;
+mod work_summary;
+pub use work_summary::WorkSummary;
 mod continuation;
 pub use command_outcome::{unresolved_commands, CommandOutcome};
 pub use continuation::PausedTask;

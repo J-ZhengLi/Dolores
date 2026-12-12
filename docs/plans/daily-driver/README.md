@@ -154,11 +154,14 @@ live baseline stays open while deterministic repairs proceed.
   [Goal evidence](../../USER_GUIDE.md#goals-and-context-recovery) covers
   recorded file-tool edits, later reads and literal Run criteria. Other
   processes and the meaning of free-form instructions still need review.
-- [ ] **DD1.3** In the [agent loop](../../../crates/dolores-core/src/agent.rs)
+- [x] **DD1.3** In the [agent loop](../../../crates/dolores-core/src/agent.rs)
   and [conversation owner](../../../crates/dolores-flutter-bridge/src/conversation.rs),
   distinguish a saved reply from a verified task. Show the changed files, checks
   actually run, failures and remaining work even when model prose is optimistic.
   Keep user criteria immutable. Never infer authorization from evidence.
+  [Recorded work](../../USER_GUIDE.md#larger-files-and-command-output) follows
+  tool results through archiving and Continue. A zero exit alone cannot
+  establish whether a command tested the requested behavior.
 - [ ] **DD1.4** Exercise repeated no-op reads, varied failed commands, denied
   actions, malformed calls and genuinely productive repetition. Use observed
   failures to refine bounded recovery. A denial must never trigger an equivalent

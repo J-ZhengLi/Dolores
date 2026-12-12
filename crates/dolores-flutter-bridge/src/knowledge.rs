@@ -415,6 +415,7 @@ mod tests {
             request_settings: None,
             agent: Some(AgentSummary {
                 archive: None,
+                work: Default::default(),
                 model_calls: 1,
                 usage_by_call: vec![],
                 tools: vec![

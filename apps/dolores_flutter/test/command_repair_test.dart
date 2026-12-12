@@ -30,6 +30,92 @@ Map<String, dynamic> receipt({
 };
 
 void main() {
+  testWidgets('a repair keeps earlier failures available for inspection', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: WorkResults(
+            commandReview: false,
+            work: {
+              'items': [
+                {'name': 'run_command', 'target': 'node', 'status': 'failed'},
+                {
+                  'name': 'edit_text_file',
+                  'target': 'sum.cjs',
+                  'status': 'edited',
+                },
+                {
+                  'name': 'run_command',
+                  'target': 'node',
+                  'status': 'completed',
+                },
+                {
+                  'name': 'command_session',
+                  'target': 'git',
+                  'status': 'completed',
+                },
+              ],
+              'unresolved': false,
+              'omitted': false,
+            },
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('No command check'), findsNothing);
+    expect(find.textContaining('still needs review'), findsNothing);
+    expect(find.text('Exited 0 · node'), findsOneWidget);
+    await tester.tap(find.text('1 earlier action'));
+    await tester.pumpAndSettle();
+    expect(find.text('Failed · node'), findsOneWidget);
+  });
+
+  testWidgets('saved work survives an empty tool list after Continue', (
+    tester,
+  ) async {
+    final chat = ChatController(PausedBridge())
+      ..loading = false
+      ..messages = [
+        {
+          'id': 2,
+          'role': 'assistant',
+          'content': 'All checks passed.',
+          'metadata': {
+            'agent': {
+              'modelCalls': 1,
+              'tools': [],
+              'steps': [],
+              'work': {
+                'items': [
+                  {'name': 'run_command', 'target': 'node', 'status': 'failed'},
+                  {
+                    'name': 'edit_text_file',
+                    'target': 'sum.cjs',
+                    'status': 'edited',
+                  },
+                  {'name': 'run_command', 'target': 'node', 'status': 'denied'},
+                ],
+                'unresolved': true,
+                'omitted': true,
+              },
+            },
+          },
+        },
+      ];
+    await tester.pumpWidget(DoloresApp(chat: chat));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No command check'), findsOneWidget);
+    expect(find.textContaining('Edited · sum.cjs'), findsOneWidget);
+    expect(find.textContaining('Failed · node'), findsOneWidget);
+    expect(find.textContaining('Denied · node'), findsOneWidget);
+    expect(find.textContaining('Earlier actions'), findsOneWidget);
+    expect(find.textContaining('still needs review'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    chat.dispose();
+  });
+
   testWidgets('a saved claim cannot hide a missing check after an edit', (
     tester,
   ) async {
