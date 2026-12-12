@@ -162,6 +162,8 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(self.native('R1', []), 'private-answer', self.report)
         self.assertEqual(self.report['provider']['calls'], 2)
         self.assertEqual(self.report['modelSteps'], 1)
+        self.assertIn('read_text_file', self.report['provider']['tools'])
+        self.assertIsInstance(self.report['provider']['generation'], dict)
         self.assertEqual(self.report['status'], 'awaiting independent review')
         self.assertEqual(json.loads(self.server.received[0][2])['messages'][-1]['content'], CASES['R1'].prompt)
         self.assertNotIn('stream_options', json.loads(self.server.received[1][2]))

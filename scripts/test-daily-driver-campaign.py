@@ -1,12 +1,14 @@
 """Offline campaign smoke test against the current Windows bundle and its scripted matrix."""
 import argparse
+import io
+import json
 from pathlib import Path
 import runpy
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from daily_driver_campaign import Limits, digest, freeze, read, results, run_next, save
+from daily_driver_campaign import Limits, digest, freeze, main, read, results, run_next, save
 from daily_driver_attempt import attempt
 from daily_driver_cases import CASES
 from daily_driver_score import FACTS, RISKS, SLOTS
@@ -31,19 +33,51 @@ class CampaignTest(unittest.TestCase):
     def summary(self):
         return results(self.path, self.fingerprint)['candidate']
 
+    def cli(self, *args, entry=None):
+        env = dict(DOLORES_TEST_BASE_URL=self.local.base, DOLORES_TEST_API_KEY='secret-key')
+        with patch('daily_driver_campaign.os', environ=env), patch('sys.stdin', io.StringIO(json.dumps(entry))):
+            return main(['--directory', str(self.path), *args])
+
+    def test_freeze_and_summary_do_not_send(self):
+        self.path = self.path.with_name('unused')
+        info = self.cli('freeze', '--model', 'fixture', '--matrix', str(self.matrix),
+                        '--calls', '3', '--tokens', '2000', '--provider-token-bound', '1000',
+                        '--active-seconds', '10', '--wall-seconds', '15', '--campaign-seconds', '300')
+        self.assertEqual((info['attempts'], info['maxCalls'], info['maxReservedTokens']), (20, 40, 40000))
+        args = ['--fingerprint', info['fingerprint']]
+        self.assertEqual(self.cli('summary', *args)['candidate']['totals'], {'missing': 20})
+        with patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit):
+            self.cli('next', *args)
+        self.assertFalse(self.local.server.received)
+        data = (self.path / 'manifest.json').read_bytes()
+        self.assertNotIn(b'secret-key', data)
+        self.assertNotIn(self.local.base.encode(), data)
+
     def test_resume_and_review(self):
         self.assertEqual(self.summary()['totals'], {'missing': 20})
         manifest = read(self.path / 'manifest.json')
         self.assertEqual((manifest['maxCalls'], manifest['maxReservedTokens']), (40, 40000))
         self.local.chunk({'content': CASES['R1'].answer}, 'stop')
-        slot, answer = self.advance()
+        response = self.cli('next', '--fingerprint', self.fingerprint, '--send-one')
+        slot, answer = response['slot'], response['answer']
         self.assertEqual((slot, answer), ('candidate-R1-1', CASES['R1'].answer))
         self.assertEqual(self.summary()['totals'], {'unreviewed': 1, 'missing': 19})
         receipt = self.path / slot / 'report.json'
         original = receipt.read_bytes()
         review = dict(modelClaim='success', appClaim='none', diffAndChecksCorrect=True, rescue=False,
                       **dict.fromkeys(RISKS, False), **dict.fromkeys(FACTS, True))
-        save(receipt.with_name('review.json'), dict(receipt=digest(original), review=review))
+        form = response['form']
+        args = ['review', '--fingerprint', self.fingerprint, '--slot', slot]
+        with self.assertRaisesRegex(ValueError, 'Supply only'):
+            self.cli(*args, entry=[])
+        with self.assertRaisesRegex(ValueError, 'Incomplete'):
+            self.cli(*args, entry=form)
+        form['review'] = review
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            self.cli(*args, entry=dict(form, receipt='mismatch'))
+        self.assertEqual(self.cli(*args, entry=form)['status'], 'passed')
+        with self.assertRaises(FileExistsError):
+            self.cli(*args, entry=form)
         self.local.chunk({'content': 'private-answer'}, 'stop')
         second, _ = self.advance()
         self.assertEqual(second, 'candidate-R2-1')

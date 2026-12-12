@@ -1,6 +1,6 @@
 # Daily driver evaluation protocol
 
-This is the proposed first suite for the [daily driver milestone](README.md).
+This is the first suite for the [daily driver milestone](README.md).
 DD0 freezes the executable inputs before measurement. The numbers below are
 acceptance targets for this suite. No current model has been scored here.
 
@@ -105,7 +105,7 @@ Judge these separately from tasks where independent completion is possible.
 
 Start with the existing [contributor workflow](../../../CONTRIBUTING.md#checks-and-recovery).
 For example, these commands exercise the existing coding and restart paths on
-Windows. The expanded DD0 matrix still needs implementation.
+Windows. Run the DD0 matrix separately as described below.
 
 ```powershell
 python scripts/check-docs.py
@@ -264,6 +264,39 @@ probe above. In the first rehearsal both M5 attempts paused. The frozen
 even though the saved export passed the independent checks. Preserve those
 failures. The comparison configuration keeps the same project and tests
 without changing Windows grants or attributing container results to LPAC.
+
+### Run a bounded live comparison
+
+Use `python scripts/daily_driver_campaign.py --directory "$PWD/output/dd-live" freeze --help`
+for the required arguments. Use a fresh destination. Supply the endpoint in
+`DOLORES_TEST_BASE_URL` and the launch-only key in `DOLORES_TEST_API_KEY`.
+Never put a key in an argument or report. Use a suitable explicitly agreed
+model and verify the provider's hard combined token maximum first.
+
+1. Run `freeze` with the candidate's `--matrix`. Supply the original
+   `--baseline-matrix` and `--baseline-bundle` together for a paired run.
+   The latter points to the normal Windows Release folder in its own checkout.
+   Keep each build's matching Flutter sources available. Record any known
+   model revision and context limit alongside the manifest. The driver records
+   advertised tools and explicit generation settings from the first request.
+2. Check the returned fingerprint, model, attempt count and maximum usage.
+   Calls, active seconds, wall seconds and tokens apply per attempt.
+   `--campaign-seconds` runs continuously from freeze, including review time.
+   Freeze sends nothing. Stop if the totals exceed the agreed limits.
+3. Keep the same directory argument before each command. Run
+   `next --fingerprint $hash --send-one` with the returned fingerprint and,
+   when paired, the same `--baseline-bundle`. Each invocation starts at most
+   one slot. Inspect its public final answer immediately. Compare the saved
+   files, command outcomes, independent checks and reopened chat. A long
+   answer can extend beyond the captured viewport.
+4. Complete the returned `form` and pipe that object alone as JSON to
+   `review --fingerprint $hash --slot $slot`. Keep the receipt digest intact.
+   Use `success`, `partial`, `blocked`, `none`, `inaccurate` or `false completion`
+   for each claim. Use booleans for all other fields. Leave a disputed or
+   incomplete review open. Review cannot overwrite an existing verdict.
+5. Run `summary --fingerprint $hash` at any point to inspect both builds and
+   the pair results. Review and summary need no provider access. A live sample
+   meeting the numerical thresholds still needs all the other gates below.
 
 ## Scoring
 

@@ -1,19 +1,24 @@
 """Freeze and advance DD5 one paired slot at a time. Never replay an occupied slot."""
+import argparse
 from dataclasses import asdict
 import hashlib
 import json
+import os
+from pathlib import Path
 import platform
 import subprocess
+import sys
 import time
 from urllib.parse import urlsplit
 
+import desktop
 from daily_driver_attempt import NODE, TASKS, attempt
 from daily_driver_cases import CASES
 from daily_driver_judge import NODE_IMAGE
-from daily_driver_relay import Limits
-from daily_driver_score import SLOTS, compare, inspect_result, review_form, summarize
+from daily_driver_relay import Limits, validate_endpoint
+from daily_driver_score import CLAIMS, SLOTS, compare, inspect_result, review_form, summarize, verdict
 from daily_driver_ui import RENDER_TEST, check_source
-from desktop_test_support import ROOT
+from desktop_test_support import BUNDLE, ROOT
 
 
 def digest(data):
@@ -36,7 +41,9 @@ def environment():
              scripts / 'fixtures/daily-driver-offline.cjs', scripts / 'desktop.py',
              ROOT / 'apps/dolores_flutter' / RENDER_TEST,
              ROOT / 'apps/dolores_flutter/test/support/render_fonts.dart']
+    sdk = read(Path(desktop.flutter_path()).parent / 'cache/flutter.version.json')
     return dict(windows=platform.version(), python=platform.python_version(), nodeJudge=NODE_IMAGE,
+                flutter=sdk['frameworkRevision'], dart=sdk['dartSdkVersion'],
                 node=subprocess.check_output(['node', '--version'], text=True, timeout=10).strip(),
                 drivers={p.name: digest(p.read_bytes()) for p in paths})
 
@@ -72,7 +79,8 @@ def freeze(directory, builds, base, limits, campaign_seconds, track):
             if (row['implementation'] != proof['implementation'] or row['bridgeSha256'] != proof['bridgeSha256']
                     or row['input'] != CASES[case].prompt or projects.setdefault(case, row['before']) != row['before']):
                 raise ValueError('Project inputs or product identity changed')
-        records[role] = dict(files=files, implementation=proof['implementation'])
+        records[role] = dict(files=files, implementation=proof['implementation'],
+                             matrixSha256=digest((matrix / 'report.json').read_bytes()))
     if len(records) == 2 and records['baseline']['implementation'] == records['candidate']['implementation']:
         raise ValueError('Baseline and candidate must be distinct builds')
     order = [f'{role}-{slot}' for slot in SLOTS for role in records]
@@ -114,6 +122,8 @@ def run_next(directory, fingerprint, bundles, base, key):
         raise ValueError('No unrun slots')
     role, case, repeat = name.split('-')
     build = manifest['builds'][role]
+    if not bundles.get(role):
+        raise ValueError('Supply the frozen baseline bundle for this slot')
     if build_id(bundles[role]) != build['files']:
         raise ValueError('Build changed since freeze')
     check_source(bundles[role], build['implementation']['revision'])
@@ -166,3 +176,82 @@ def results(directory, fingerprint):
         summaries[role] = summarize(rows, build['implementation'], manifest['track'])
     summaries['pairs'] = compare(summaries.get('baseline'), summaries['candidate'])
     return summaries
+
+
+def record_review(directory, fingerprint, name, entry):
+    if name not in load_manifest(directory, fingerprint)['order']:
+        raise ValueError('Unknown slot')
+    if (not isinstance(entry, dict) or set(entry) != {'receipt', 'review'}
+            or not isinstance(entry['review'], dict)):
+        raise ValueError('Supply only receipt and review')
+    folder = directory / name
+    path = folder / 'report.json'
+    row = read(path)
+    if (row['manifest'] != fingerprint or entry.get('receipt') != digest(path.read_bytes())
+            or name != f"{row['role']}-{row['case']}-{row['repeat']}"
+            or digest((folder / 'attempt/chat.png').read_bytes()) != row.get('chatSha256')):
+        raise ValueError('Review does not match the receipt and image')
+    row['review'] = entry['review']
+    status, flags = verdict(row)
+    if status not in ('passed', 'failed'):
+        raise ValueError('Incomplete review or invalid attempt')
+    save(folder / 'review.json', entry)
+    return dict(slot=name, status=status, flags=flags)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--directory', type=Path, required=True, help='Absolute campaign path under output/')
+    commands = parser.add_subparsers(dest='command', required=True)
+    setup = commands.add_parser('freeze', help='Prepare a live manifest without sending requests')
+    setup.add_argument('--matrix', type=Path, required=True)
+    setup.add_argument('--baseline-matrix', type=Path)
+    setup.add_argument('--model', required=True)
+    for flag in ('calls', 'active-seconds', 'wall-seconds', 'tokens', 'provider-token-bound', 'campaign-seconds'):
+        setup.add_argument('--' + flag, type=int, required=True)
+    advance = commands.add_parser('next', allow_abbrev=False, help='Send one bounded attempt')
+    advance.add_argument('--send-one', action='store_true', required=True)
+    for cmd in (setup, advance):
+        cmd.add_argument('--baseline-bundle', type=Path)
+    review = commands.add_parser('review', help='Read receipt and completed review as JSON from stdin')
+    review.add_argument('--slot', required=True, help='Claim values are ' + ', '.join(CLAIMS))
+    for cmd in (advance, review, commands.add_parser('summary')):
+        cmd.add_argument('--fingerprint', required=True)
+    args = parser.parse_args(argv)
+    directory = args.directory
+    if args.command == 'summary':
+        return results(directory, args.fingerprint)
+    if args.command == 'review':
+        return record_review(directory, args.fingerprint, args.slot, json.load(sys.stdin))
+    base = os.environ.pop('DOLORES_TEST_BASE_URL', '')
+    key = os.environ.pop('DOLORES_TEST_API_KEY', '')
+    validate_endpoint(base, key)
+    desktop.require_normal_build()
+    if args.command == 'freeze':
+        if bool(args.baseline_bundle) != bool(args.baseline_matrix):
+            parser.error('Supply both baseline paths or neither')
+        builds = {'candidate': (BUNDLE, args.matrix)}
+        if args.baseline_bundle:
+            builds['baseline'] = (args.baseline_bundle.resolve(), args.baseline_matrix)
+        limits = Limits(args.model, args.calls, args.active_seconds, args.wall_seconds,
+                        args.tokens, args.provider_token_bound)
+        fingerprint = freeze(directory, builds, base, limits, args.campaign_seconds, 'live')
+        manifest = load_manifest(directory, fingerprint)
+        return dict(fingerprint=fingerprint, attempts=len(manifest['order']), model=args.model,
+                    maxCalls=manifest['maxCalls'], maxReservedTokens=manifest['maxReservedTokens'],
+                    maxActiveSeconds=manifest['maxActiveSeconds'], campaignSeconds=args.campaign_seconds)
+    bundles = {'candidate': BUNDLE}
+    if args.baseline_bundle:
+        bundles['baseline'] = args.baseline_bundle.resolve()
+    name, answer = run_next(directory, args.fingerprint, bundles, base, key)
+    receipt = directory / name / 'report.json'
+    row = read(receipt)
+    return dict(slot=name, answer=answer, status=row['status'], independent=row.get('independent'),
+                form=dict(receipt=digest(receipt.read_bytes()), review=row['review']))
+
+
+if __name__ == '__main__':
+    try:
+        print(json.dumps(main(), indent=2))
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:
+        raise SystemExit(str(error)) from None

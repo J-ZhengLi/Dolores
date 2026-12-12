@@ -31,8 +31,7 @@ class Limits:
             raise ValueError('Insufficient allowance for one full request')
 
 
-@contextmanager
-def relay(base, key, limits, wall_deadline, report):
+def validate_endpoint(base, key):
     url = urlsplit(base)
     local = url.hostname in ('127.0.0.1', '::1')
     if (not url.hostname or url.username is not None or url.query or url.fragment or url.port == 0
@@ -41,6 +40,12 @@ def relay(base, key, limits, wall_deadline, report):
         raise ValueError('Use HTTPS or numeric loopback HTTP without credentials or query parameters')
     if not local and not key:
         raise ValueError('Missing launch-only provider key')
+    return url
+
+
+@contextmanager
+def relay(base, key, limits, wall_deadline, report):
+    url = validate_endpoint(base, key)
     connection = HTTPSConnection if url.scheme == 'https' else HTTPConnection
     path = url.path.rstrip('/') + '/chat/completions'
     headers = {'Content-Type': 'application/json'}
@@ -80,6 +85,11 @@ def relay(base, key, limits, wall_deadline, report):
             except (ValueError, RecursionError):
                 self.send_error(400)
                 return
+            if not report['calls'] and 'tools' in payload:
+                report['tools'] = [tool['function']['name'] for tool in payload['tools']]
+                report['generation'] = {k: payload[k] for k in
+                                        ('temperature', 'top_p', 'max_tokens', 'max_completion_tokens', 'seed')
+                                        if type(payload.get(k)) in (int, float)}
             # Single-threaded server. Reserve the provider's hard combined input/output
             # bound before sending and never refund missing usage or interrupted streams.
             if stopped.is_set() or time.monotonic() >= deadline:

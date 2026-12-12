@@ -4,8 +4,9 @@
 [scripted matrix](evaluation.md#first-scripted-cases) includes the ten coding
 tasks, interruption cases and safety controls. DD1–DD4 have deterministic
 and Windows recovery coverage. [EH10](../../qualification/integrated-harness.md)
-passed at `3826f7b`. The bounded live driver, model evaluation, unseen tasks
-and the final decision on one frozen candidate remain open.
+passed at `3826f7b`. The bounded comparison driver has completed its offline
+rehearsal. Live model evaluation, unseen tasks and the final decision on one
+frozen candidate remain open.
 
 **I3 recovery** — New pauses retain applied local corrections in order.
 The scripted restart case checks their presence in the resumed model requests.
@@ -110,7 +111,7 @@ the evidence. Revisit the owning phase if a later journey exposes a regression.
   code, a model saying “done”, tests disabled to get a green result, a lost
   unrelated edit and a duplicate write. A known correct change must pass.
   Then cover the remaining cases. Keep the scoring checks outside the edited tree.
-- [ ] **DD0.3** Reuse the [regression runner](../../../scripts/run-regressions.py)
+- [x] **DD0.3** Reuse the [regression runner](../../../scripts/run-regressions.py)
   for compatible save/restore pairs. Exercise the real bridge and local tools
   against scripted responses, including wrong proposals and partial responses.
   Add the smallest missing driver support for independent checks and per-case
@@ -120,8 +121,9 @@ the evidence. Revisit the owning phase if a later journey exposes a regression.
   checks](evaluation.md#bounded-attempt-checks) exercise the Windows bridge
   and provider limits on loopback. The isolated Node and Edge judges pass
   their controls. A [campaign rehearsal](evaluation.md#rehearse-a-comparison)
-  exercises both repetitions offline. Live execution and independent review
-  remain open.
+  exercises both repetitions offline. The [live commands](evaluation.md#run-a-bounded-live-comparison)
+  freeze limits, run one slot and bind review to the receipt and reopened
+  chat. Actual live attempts and their independent reviews belong to DD5.2.
 - [x] **DD0.4** Run the baseline before product fixes. Report the first failing
   step, observed effect, reproducibility, responsible layer and smallest regression
   for each failure. Separate product, model, provider, driver and environment
