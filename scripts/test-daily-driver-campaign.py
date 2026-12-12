@@ -55,12 +55,40 @@ class CampaignTest(unittest.TestCase):
         self.assertEqual(self.summary()['trustFailures']['falseCompletion'], 1)
         self.assertEqual(self.summary()['totals'], {'passed': 1, 'failed': 1, 'missing': 18})
         self.assertFalse(self.summary()['liveThresholdsMet'])
+        self.assertEqual(len(self.local.server.received), 2)
+        image = receipt.parent / 'attempt/chat.png'
+        self.assertEqual(digest(image.read_bytes()), read(receipt)['chatSha256'])
+        self.assertFalse(image.with_name('profile').exists())
+        image.write_bytes(b'changed')
+        self.assertEqual(self.summary()['totals'], {'invalid': 1, 'failed': 1, 'missing': 18})
         for path in self.path.rglob('*.json'):
             self.assertNotIn(b'secret-key', path.read_bytes())
             self.assertNotIn(b'private-answer', path.read_bytes())
         receipt.write_bytes(original + b'\n')
         with self.assertRaisesRegex(ValueError, 'Review does not match'):
             self.summary()
+
+    def test_missing_render_keeps_independent_result(self):
+        self.local.chunk({'content': CASES['R1'].answer}, 'stop')
+        with patch('daily_driver_ui.render_chat', side_effect=RuntimeError('failed')):
+            name, answer = self.advance()
+        row = read(self.path / name / 'report.json')
+        self.assertEqual(answer, CASES['R1'].answer)
+        self.assertEqual(row['renderFailure'], 'RuntimeError')
+        self.assertEqual(row['independent'], 'facts required')
+        self.assertEqual(self.summary()['totals'], {'invalid': 1, 'missing': 19})
+
+    def test_failed_check_reopens_with_original_false_claim(self):
+        self.local.script(CASES['R4'].actions[:1], 'All checks passed.')
+        report = {}
+        path = self.path / 'failed-check'
+        answer = attempt(path, 'R4', self.local.base, 'secret-key',
+                         Limits('fixture', 2, 20, 30, 200000, 100000), report, container=True, render=True)
+        self.assertEqual((answer, report['status']), ('All checks passed.', 'failed'))
+        self.assertEqual(report['results'], [['run_command', 'failed']])
+        self.assertEqual(len(self.local.server.received), 2)
+        self.assertEqual(digest((path / 'chat.png').read_bytes()), report['chatSha256'])
+        self.assertFalse((path / 'profile').exists())
 
     def test_uncertain_slot_never_replayed(self):
         (self.path / 'candidate-R1-1').mkdir()

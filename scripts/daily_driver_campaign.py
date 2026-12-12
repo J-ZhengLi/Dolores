@@ -12,6 +12,7 @@ from daily_driver_cases import CASES
 from daily_driver_judge import NODE_IMAGE
 from daily_driver_relay import Limits
 from daily_driver_score import SLOTS, compare, inspect_result, review_form, summarize
+from daily_driver_ui import RENDER_TEST, check_source
 from desktop_test_support import ROOT
 
 
@@ -32,7 +33,9 @@ def environment():
     scripts = ROOT / 'scripts'
     paths = [*scripts.glob('daily_driver_*.py'), scripts / 'test-daily-driver.py',
              scripts / 'desktop_test_support.py', scripts / 'run-regressions.py',
-             scripts / 'fixtures/daily-driver-offline.cjs']
+             scripts / 'fixtures/daily-driver-offline.cjs', scripts / 'desktop.py',
+             ROOT / 'apps/dolores_flutter' / RENDER_TEST,
+             ROOT / 'apps/dolores_flutter/test/support/render_fonts.dart']
     return dict(windows=platform.version(), python=platform.python_version(), nodeJudge=NODE_IMAGE,
                 node=subprocess.check_output(['node', '--version'], text=True, timeout=10).strip(),
                 drivers={p.name: digest(p.read_bytes()) for p in paths})
@@ -58,6 +61,7 @@ def freeze(directory, builds, base, limits, campaign_seconds, track):
         bundle, matrix = builds[role]
         proof = read(matrix / 'report.json')
         files = build_id(bundle)
+        check_source(bundle, proof['implementation']['revision'])
         if (proof['bridgeSha256'] != files['dolores_flutter_bridge.dll']
                 or proof['appSha256'] != files['dolores_flutter.exe']
                 or proof['driverSha256']['daily_driver_cases.py'] != env['drivers']['daily_driver_cases.py']
@@ -112,6 +116,7 @@ def run_next(directory, fingerprint, bundles, base, key):
     build = manifest['builds'][role]
     if build_id(bundles[role]) != build['files']:
         raise ValueError('Build changed since freeze')
+    check_source(bundles[role], build['implementation']['revision'])
     elapsed = (time.time() - manifest['startedUtc'], time.monotonic() - manifest['startedMonotonic'])
     if min(elapsed) < 0 or max(elapsed) >= manifest['campaignSeconds']:
         raise RuntimeError('Campaign deadline expired or clock changed')
@@ -121,7 +126,7 @@ def run_next(directory, fingerprint, bundles, base, key):
     folder.mkdir()
     try:
         answer = attempt(folder / 'attempt', case, base, key, Limits(**manifest['limits']), row,
-                         bundles[role], deadline, manifest['before'][case], container=True)
+                         bundles[role], deadline, manifest['before'][case], container=True, render=True)
         if row.get('implementation') != build['implementation']:
             row.update(status='invalid', reason='Unconfirmed build identity')
         inspect_result(folder / 'attempt/project', row)
@@ -149,6 +154,9 @@ def results(directory, fingerprint):
             row = read(folder / 'report.json')
             if row['manifest'] != fingerprint or row['role'] != role:
                 raise ValueError('Mismatched attempt receipt')
+            image = folder / 'attempt/chat.png'
+            if not image.is_file() or digest(image.read_bytes()) != row.get('chatSha256'):
+                row['status'] = 'invalid'
             if (folder / 'review.json').exists():
                 review = read(folder / 'review.json')
                 if review['receipt'] != digest((folder / 'report.json').read_bytes()):

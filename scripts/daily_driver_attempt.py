@@ -181,7 +181,7 @@ def worker(directory, profile, bundle, case, model, endpoint, password, deadline
         last = call('messagesPage', session=session)['items'][-1]
         metadata = last.get('metadata') or {}
         answer = last['content'] if last['role'] == 'assistant' else ''
-        report.update(implementation=implementation(call, session),
+        report.update(session=session, implementation=implementation(call, session),
                       elapsedSeconds=time.monotonic() - start, error=bool(done.get('error')),
                       paused=bool(metadata.get('paused')), reportedUsage=metadata.get('usage'),
                       usageByCall=(metadata.get('agent') or {}).get('usageByCall'),
@@ -208,7 +208,7 @@ def disposable_profile(directory):
 
 
 def attempt(directory, case, base, key, limits, report, bundle=BUNDLE, campaign_deadline=None, expected=None,
-            container=False):
+            container=False, render=False):
     if not directory.is_absolute() or case not in TASKS:
         raise ValueError('Expected an absolute directory and public coding case')
     directory = directory.resolve()
@@ -270,7 +270,14 @@ def attempt(directory, case, base, key, limits, report, bundle=BUNDLE, campaign_
                 report.update(status='failed', reason=reason)
             else:
                 report['status'] = 'awaiting independent review'
-            return answer
+        if render:
+            from daily_driver_ui import render_chat
+            try:
+                render_chat(directory, bundle, report, answer)
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                # Still inspect the saved diff and preserve the original task outcome.
+                report['renderFailure'] = type(error).__name__
+        return answer
 
 
 if __name__ == '__main__':

@@ -237,6 +237,16 @@ all ten cases. Inspect `manifest.json`, each slot's `report.json` and
 come from isolated checks. All twenty final claim reviews remain open.
 This command never contacts a live provider.
 
+After each chat the driver stops the worker and relay. A
+[Flutter test](../../../apps/dolores_flutter/test/native_daily_driver_review_test.dart)
+reopens the disposable session with the matching bridge and app sources,
+compares the saved assistant text with the original and captures the final
+viewport in `attempt/chat.png`. Inspect the model answer and the app's own
+evidence separately. A missing or changed image leaves the slot invalid.
+Keep the public fixture images local. The driver removes the profile and
+temporary answer after capture. These are rendered controls after reopen.
+Physical input and live model performance require separate evidence.
+
 **Command environment.** Both comparison builds use a private Node CLI on
 the bridge child's PATH. Windows runs the trusted launcher. The reviewed
 project command and its children run in the pinned Node 24.22.3 Linux image
