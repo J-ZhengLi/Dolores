@@ -28,6 +28,13 @@ impl ConnectionManager {
         preferences: &ConnectionPreferences,
         settings: RequestSettings,
     ) -> Result<Arc<dyn ModelProvider>, String> {
+        Ok(Arc::new(self.enabled_provider(preferences, settings)?))
+    }
+    pub(super) fn enabled_provider(
+        &self,
+        preferences: &ConnectionPreferences,
+        settings: RequestSettings,
+    ) -> Result<OpenAiProvider, String> {
         if self.provider.is_none()
             || self.active_base_url.as_deref() != Some(preferences.base_url.as_str())
             || self.store.preferences()?.base_url != preferences.base_url
@@ -41,16 +48,14 @@ impl ConnectionManager {
         {
             return Err("Enable this task's model, then Resume. No fallback was used.".into());
         }
-        Ok(Arc::new(
-            OpenAiProvider::with_settings(
-                preferences,
-                self.active_key
-                    .clone()
-                    .ok_or("Reconnect this task's model first.")?,
-                settings,
-            )?
-            .with_context_window(self.context_window(preferences)?),
-        ))
+        Ok(OpenAiProvider::with_settings(
+            preferences,
+            self.active_key
+                .clone()
+                .ok_or("Reconnect this task's model first.")?,
+            settings,
+        )?
+        .with_context_window(self.context_window(preferences)?))
     }
     pub(super) fn pipe_provider(
         &self,

@@ -160,6 +160,79 @@ fn provider(base_url: String) -> OpenAiProvider {
 }
 
 #[tokio::test]
+async fn coding_check_requires_a_streamed_call_and_the_result_from_the_followup() {
+    let tool = |args: &str| {
+        wire(
+            &[delta(
+                json!({"tool_calls":[call(0,"sample-id","lookup_sample",args)]}),
+                json!("tool_calls"),
+            )],
+            true,
+        )
+    };
+    let text = |content: &str| wire(&[delta(json!({"content":content}), json!("stop"))], true);
+    let valid = tool(r#"{"color":"blue"}"#);
+    for (responses, expected) in [
+        (vec![valid.clone(), text("BIRCH-27")], ""),
+        (vec![text("BIRCH-27")], "no tool"),
+        (vec![tool(r#"{"color":"red"}"#)], "incorrect"),
+        (vec![tool("{")], "Invalid tool arguments"),
+        (vec![valid.clone(), text("PRIVATE_REPLY")], "follow-up"),
+        (vec![valid.clone(), valid.clone()], "follow-up"),
+        (
+            vec![wire(
+                &[delta(json!({"content":"PRIVATE_REPLY"}), Value::Null)],
+                false,
+            )],
+            "complete tool stream",
+        ),
+        (
+            vec![
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .into(),
+            ],
+            "API key",
+        ),
+    ] {
+        let count = responses.len();
+        let (base, server) = crate::tests::sequence_server(responses).await;
+        let result = provider(base)
+            .check_coding_tools(CancellationToken::new())
+            .await;
+        if expected.is_empty() {
+            result.unwrap();
+        } else {
+            let error = result.unwrap_err();
+            assert!(
+                error.contains(expected) && !error.contains("PRIVATE_REPLY"),
+                "{error}"
+            );
+        }
+        let requests = tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(requests.matches("POST ").count(), count);
+        for (index, request) in requests.split("\nREQUEST\n").enumerate() {
+            let body: Value =
+                serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body["stream"], true);
+            assert_eq!(body["max_tokens"], 256);
+            assert!(body.get("stream_options").is_none());
+            assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+            assert_eq!(body["tools"][0]["function"]["name"], "lookup_sample");
+            if index == 0 {
+                assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+                assert!(!request.contains("BIRCH-27"));
+            } else {
+                assert_eq!(body["messages"][2]["tool_call_id"], "sample-id");
+                assert!(request.contains("BIRCH-27"));
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn telemetry_measures_decoded_work_and_never_retains_private_stream_text() {
     let private = "PRIVATE_THINKING 世界";
     let response = wire(

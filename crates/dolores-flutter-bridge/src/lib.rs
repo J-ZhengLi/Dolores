@@ -1006,6 +1006,10 @@ enum Command {
         #[serde(rename = "apiKey")]
         api_key: Option<String>,
     },
+    CheckModelTools {
+        id: u64,
+        preferences: ConnectionPreferences,
+    },
     SelectModel {
         model: String,
     },
@@ -2393,6 +2397,34 @@ impl Engine {
                 Ok(json!(self
                     .runtime
                     .block_on(connection.list_models(base_url, api_key))?))
+            }
+            Command::CheckModelTools { id, preferences } => {
+                let _entered = self.runtime.enter();
+                let provider = self
+                    .connection
+                    .lock()
+                    .map_err(|_| "Connection unavailable.")?
+                    .enabled_provider(&preferences, Default::default())
+                    .map_err(|_| "Reconnect and select an enabled model. No check was sent.")?;
+                let cancel = CancellationToken::new();
+                let (output, events) = mpsc::channel(1);
+                active.reserve(Run {
+                    id,
+                    thread: None,
+                    cancel: cancel.clone(),
+                    events,
+                    approvals: Arc::new(Mutex::new(None)),
+                })?;
+                self.runtime.spawn(async move {
+                    let result = provider.check_coding_tools(cancel.clone()).await;
+                    let event = if cancel.is_cancelled() {
+                        json!({"type":"done","id":id,"error":"Check stopped. Tool support remains unconfirmed."})
+                    } else {
+                        json!({"type":"done","id":id,"compatible":result.is_ok(),"error":result.err()})
+                    };
+                    let _ = output.try_send(event);
+                });
+                Ok(Value::Null)
             }
             Command::SelectModel { model } => {
                 let _entered = self.runtime.enter();

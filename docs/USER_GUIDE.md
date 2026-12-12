@@ -567,9 +567,31 @@ If Windows still displays a DLL or startup error after the preflight passes, ins
 
 ## Connect a model
 
-Open **Settings → Models** and enter the OpenAI-compatible API base URL. A local server might use `http://localhost:11434/v1`; its model must already be installed and server running. Hosted providers use their own HTTPS prefix. Enter a key when required, **Fetch models**, select an enabled subset, and save. Manual IDs are available when listing is unsupported.
+Open **Settings → Models** and enter the OpenAI-compatible API base URL. A local server might use `http://localhost:11434/v1`. Start the server with the model installed. For a hosted provider, use its HTTPS prefix. Enter a key if required, choose **Connect**, select the models to enable and save. If listing is unavailable, use **Add a model manually** with the exact model ID.
 
-Pick the active model at the bottom right of the input card. Changes preserve the conversation and draft. **Remember connection** stores the key in your OS vault and restores the connection after restart. A blank key field reuses a current/saved key for the same endpoint; **Use without a key** clears it on save. **Forget saved connection** removes the remembered connection/key while keeping history. If recovery fails, unlock the vault or reconnect; conversations remain available.
+### Check coding tools
+
+Open the menu beside an enabled model and choose **Check coding tools**.
+Review the model and endpoint. Only **Run check** or **Check again** sends
+requests. Your provider may charge for up to two requests per check. Dolores
+requests at most 256 output tokens per response and waits up to 15 seconds
+for each. **Stop check** ends the local wait. A provider may still bill a
+request it received.
+
+Dolores asks for a sample lookup, supplies a synthetic result and checks that
+the model returns its code. It shares no conversation or files, executes no
+project tools and leaves model choices and drafts unchanged. The check uses
+default generation options with the limits above. A pass confirms this short
+streamed exchange only. Coding quality, custom options and long tasks still
+need separate evaluation.
+
+If access is denied, check the key and permissions at the displayed endpoint.
+If streaming works but the call or follow-up fails, check function calling
+support or choose another model. You can still use a chat-only model in side chat.
+
+### Change models or recover a connection
+
+Pick the active model at the bottom right of the input card. Changes preserve the conversation and draft. **Remember connection** stores the key in your OS vault and restores the connection after restart. A blank key field reuses a current or saved key for the same endpoint. **Use without a key** clears it on save. **Forget saved connection** removes the remembered connection and key while keeping history. If recovery fails, unlock the vault or reconnect. Conversations remain available.
 
 Set each model's context window in **Settings → Models**; blank uses **128K (131072 tokens)**. The context ring shows an estimate and included context, with reported usage shown separately when available. **Settings → Models → selected model → Responses** controls that model's output allowance, stall timeout and supported reasoning options. Blank output uses the **provider default**, with **180 seconds without new model data** for stalled responses. An explicit output allowance remains available; existing saved values are preserved. Active streaming and approval review can take longer. Use provider-specific reasoning options only when your endpoint supports them.
 

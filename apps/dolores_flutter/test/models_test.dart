@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:dolores_flutter/chat.dart';
+import 'package:dolores_flutter/model_check.dart';
 import 'package:dolores_flutter/models.dart';
 import 'package:dolores_flutter/settings_frame.dart';
 
@@ -39,6 +40,27 @@ class DetailsBridge extends ConnectionBridge {
   }
 }
 
+class CheckBridge extends ConnectionBridge {
+  bool failedPoll = false;
+  @override
+  Future<dynamic> call(Map<String, dynamic> command) async {
+    commands.add(command);
+    if (command['command'] != 'poll') return null;
+    if (!failedPoll) {
+      failedPoll = true;
+      throw 'Fixture interruption';
+    }
+    return [
+      {'type': 'done', 'id': 0, 'compatible': true},
+      {
+        'type': 'done',
+        'id': command['id'],
+        'error': 'Check stopped. Tool support remains unconfirmed.',
+      },
+    ];
+  }
+}
+
 class RemovalBridge extends DetailsBridge {
   bool failRemoval = false;
   @override
@@ -57,6 +79,39 @@ class RemovalBridge extends DetailsBridge {
 }
 
 void main() {
+  testWidgets(
+    'checking tools requires consent and releases an interrupted check',
+    (tester) async {
+      final bridge = CheckBridge();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ModelCheckDialog(
+            bridge: bridge,
+            endpoint: 'https://fixture.invalid/v1',
+            model: 'other',
+          ),
+        ),
+      );
+      expect(find.textContaining('incur charges'), findsOneWidget);
+      expect(find.textContaining('256 output tokens'), findsOneWidget);
+      expect(bridge.commands, isEmpty);
+      await tester.tap(find.text('Run check'));
+      await tester.tap(find.text('Run check'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Check stopped'), findsOneWidget);
+      expect(bridge.commands.map((c) => c['command']), [
+        'checkModelTools',
+        'poll',
+        'cancel',
+        'poll',
+      ]);
+      expect(bridge.commands.map((c) => c['id']).toSet(), hasLength(1));
+      expect(bridge.commands.first['preferences'], {
+        'baseUrl': 'https://fixture.invalid/v1',
+        'model': 'other',
+      });
+    },
+  );
   for (final dark in [false, true]) {
     testWidgets(
       'Models can be removed including the final model; failed removal can recover ($dark)',

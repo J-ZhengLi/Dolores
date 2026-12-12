@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -67,6 +68,7 @@ void main() {
       }
 
       final requests = <Map>[];
+      final release = Completer<void>();
       final server = (await tester.runAsync(() async {
         final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         server.listen((request) async {
@@ -78,14 +80,42 @@ void main() {
             'event-stream',
             charset: 'utf-8',
           );
+          if (requests.length == 8) await release.future;
+          if (requests.length == 7) {
+            request.response.write('data: {"choices":[');
+            await request.response.close();
+            return;
+          }
+          final tool = requests.length == 4 || requests.length == 6;
           for (final delta in [
-            {'content': 'Public fixture reply.'},
+            if (tool)
+              {
+                'tool_calls': [
+                  {
+                    'index': 0,
+                    'id': 'lookup',
+                    'type': 'function',
+                    'function': {
+                      'name': 'lookup_sample',
+                      'arguments': requests.length == 6
+                          ? '{'
+                          : '{"color":"blue"}',
+                    },
+                  },
+                ],
+              }
+            else
+              {
+                'content': requests.length == 5
+                    ? 'BIRCH-27'
+                    : 'Public fixture reply.',
+              },
             <String, dynamic>{},
           ]) {
             request.response.write(
               'data: ${jsonEncode({
                 'choices': [
-                  {'index': 0, 'delta': delta, 'finish_reason': delta.isEmpty ? 'stop' : null},
+                  {'index': 0, 'delta': delta, 'finish_reason': delta.isEmpty ? (tool ? 'tool_calls' : 'stop') : null},
                 ],
               })}\n\n',
             );
@@ -98,6 +128,7 @@ void main() {
       final chat = ChatController(bridge, ownsBridge: false)..loading = false;
       final lock = ValueNotifier(false);
       addTearDown(() async {
+        if (!release.isCompleted) release.complete();
         chat.dispose();
         lock.dispose();
         await tester.runAsync(() async {
@@ -246,6 +277,67 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      for (final stale in [
+        {...preferences, 'baseUrl': '${preferences['baseUrl']}/changed'},
+        {...preferences, 'model': 'removed'},
+      ]) {
+        await expectLater(
+          call('checkModelTools', {'id': 98, 'preferences': stale}),
+          throwsA(contains('No check was sent')),
+        );
+      }
+      await tester.tap(find.byKey(const Key('model-menu-other')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Check coding tools'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('incur charges'), findsOneWidget);
+      expect(requests.length, 2);
+      await capture('model-check-consent');
+      await tester.tap(find.text('Run check'));
+      await waitUntil(
+        () => find.textContaining('no tool was called').evaluate().isNotEmpty,
+      );
+      expect(requests.length, 3);
+      await capture('model-check-chat-only');
+      await tester.tap(find.text('Check again'));
+      await waitUntil(
+        () => find.textContaining('returned its result').evaluate().isNotEmpty,
+      );
+      expect(requests.length, 5);
+      await capture('model-check-success');
+      for (final message in [
+        'Invalid tool arguments',
+        'complete tool stream',
+      ]) {
+        await tester.tap(find.text('Check again'));
+        await waitUntil(
+          () => find.textContaining(message).evaluate().isNotEmpty,
+        );
+      }
+      expect(requests.length, 7);
+      await tester.tap(find.text('Check again'));
+      await waitUntil(() => requests.length == 8);
+      await tester.tap(find.text('Stop check'));
+      await waitUntil(
+        () => find.textContaining('Check stopped').evaluate().isNotEmpty,
+      );
+      release.complete();
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(requests.length, 8);
+      for (final check in requests.skip(2)) {
+        expect(check['model'], 'other');
+        expect(check['max_tokens'], 256);
+        expect(check['stream'], true);
+        expect(
+          (check['tools'] as List).single['function']['name'],
+          'lookup_sample',
+        );
+        expect(jsonEncode(check), isNot(contains(question)));
+        expect(jsonEncode(check), isNot(contains(chat.draft)));
+      }
+      expect((await call('bootstrap'))['preferences'], preferences);
+      expect(chat.draft, 'Keep this unsent question');
       await tester.tap(find.byKey(const Key('model-menu-fixture')));
       await tester.pumpAndSettle();
       await capture('models-remove-menu');
@@ -271,6 +363,8 @@ void main() {
             jsonEncode({
               'mode': 'Rendered Flutter and normal Rust bridge; synthetic IME updates and loopback provider',
               'providerRequests': requests.length,
+              'modelCheckRequests': requests.length - 2,
+              'modelCheckStopped': true,
               'sendRecovered': true,
               'compactionAlwaysOn': true,
               'removedAllModels': true,

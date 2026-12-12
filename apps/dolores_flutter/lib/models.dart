@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import 'chat.dart';
+import 'model_check.dart';
 import 'model_settings.dart';
 import 'settings_frame.dart';
 
@@ -89,7 +90,7 @@ class _ModelsSettingsState extends State<ModelsSettings> {
       reportSettingsDraft(context, dirty: () => false, save: () async => true);
       return EmbeddedSettingsFrame(
         title: 'Models',
-        subtitle: 'Choose a model to customize',
+        subtitle: 'Select a model to customize it. Open its menu to check coding tools.',
         canClose: true,
         pending: SettingsEmbedding.of(context)!.pending,
         child: ListView(
@@ -119,8 +120,23 @@ class _ModelsSettingsState extends State<ModelsSettings> {
                       !widget.chat.loading,
                   onSelected: (action) {
                     if (action == 'remove') remove(model);
+                    if (action == 'check') {
+                      showDialog<void>(
+                        context: context,
+                        barrierDismissible: false,
+                        builder: (_) => ModelCheckDialog(
+                          bridge: widget.chat.bridge,
+                          endpoint: widget.chat.baseUrl,
+                          model: model,
+                        ),
+                      );
+                    }
                   },
                   itemBuilder: (_) => [
+                    const PopupMenuItem(
+                      value: 'check',
+                      child: Text('Check coding tools'),
+                    ),
                     const PopupMenuItem(
                       value: 'remove',
                       child: Text('Remove model'),

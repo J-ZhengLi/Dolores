@@ -12,6 +12,7 @@ mod agent;
 mod agent_stream;
 #[cfg(test)]
 mod attachment_tests;
+mod compatibility;
 #[cfg(test)]
 mod generation_tests;
 mod model_retry;
@@ -503,7 +504,7 @@ impl ModelProvider for OpenAiProvider {
     ) -> Result<dolores_core::AgentTurn, String> {
         tokio::select! { biased;
             _ = cancel.cancelled() => Err("Response stopped.".into()),
-            result = self.stream_agent_request(messages, tools, output, Some(activity), Some(thinking), Some(diagnostics), cancel.clone()) => result,
+            result = self.stream_agent_request(messages, tools, output, Some(activity), Some(thinking), Some(diagnostics), true, cancel.clone()) => result,
         }
     }
     async fn tool_turn(

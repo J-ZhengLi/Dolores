@@ -286,7 +286,7 @@ impl OpenAiProvider {
     ) -> Result<AgentTurn, String> {
         tokio::select! { biased;
             _ = cancel.cancelled() => Err("Response stopped.".into()),
-            result = self.stream_agent_request(messages, tools, output, activity, thinking, None, cancel.clone()) => result,
+            result = self.stream_agent_request(messages, tools, output, activity, thinking, None, true, cancel.clone()) => result,
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -298,6 +298,7 @@ impl OpenAiProvider {
         activity: Option<mpsc::Sender<dolores_core::ModelActivity>>,
         thinking: Option<mpsc::Sender<String>>,
         diagnostics: Option<dolores_core::StreamDiagnostics>,
+        mut include_usage: bool,
         cancel: CancellationToken,
     ) -> Result<AgentTurn, String> {
         let mut measurements = Measurements {
@@ -307,9 +308,11 @@ impl OpenAiProvider {
         };
         let messages = self.checked_wire_agent_messages(messages, tools)?;
         let specs: Vec<_> = tools.iter().map(|s| json!({"type":"function","function":{"name":s.name,"description":s.description,"parameters":s.parameters}})).collect();
-        let mut body = json!({"model":self.model,"messages":messages,"tools":specs,"tool_choice":"auto","parallel_tool_calls":false,"stream":true,"max_tokens":self.settings.max_output_tokens,"stream_options":{"include_usage":true}});
+        let mut body = json!({"model":self.model,"messages":messages,"tools":specs,"tool_choice":"auto","parallel_tool_calls":false,"stream":true,"max_tokens":self.settings.max_output_tokens});
+        if include_usage {
+            body["stream_options"] = json!({"include_usage":true});
+        }
         self.apply_generation_settings(&mut body);
-        let mut include_usage = true;
         let connection_deadline =
             tokio::time::Instant::now() + Duration::from_secs(self.settings.timeout_seconds.into());
         let mut response = loop {

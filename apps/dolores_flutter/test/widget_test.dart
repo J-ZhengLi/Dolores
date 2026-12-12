@@ -225,6 +225,15 @@ void main() {
             .onPressed,
         isNotNull,
       );
+      await tester.tap(find.byKey(const Key('save-connection')));
+      await tester.pumpAndSettle();
+      expect(chat.configured, isTrue);
+      expect(chat.model, 'custom-model');
+      expect(chat.enabledModels, ['custom-model']);
+      expect(
+        bridge.commands.where((c) => c['command'] == 'checkModelTools'),
+        isEmpty,
+      );
       await tester.pumpWidget(const SizedBox());
       chat.dispose();
     },

@@ -176,15 +176,18 @@ unverified outcome survives reopen with its original evidence.
 
 ## DD2 — Make model setup and context predictable
 
-- [ ] **DD2.1** Walk through fresh setup, saved connection recovery and changing
+- [x] **DD2.1** Walk through fresh setup, saved connection recovery and changing
   models with an unsent draft. Test failed listing with manual ID, wrong credentials,
   chat-only service, invalid tool arguments and broken streams. Make the failing
   step and remedy visible in [model settings](../../../apps/dolores_flutter/lib/model_settings.dart).
-- [ ] **DD2.2** Provide a user-initiated bounded compatibility check if setup
+- [x] **DD2.2** Provide a user-initiated bounded compatibility check if setup
   cannot establish tool support. Use synthetic data, one harmless tool round trip
   and a follow-up answer. Disclose model use before sending. Report observed
   streaming and tool behavior, unknowns and suggested fixes. Keep manual setup
   available. Never silently probe a paid endpoint or change a saved profile.
+  [Check coding tools](../../USER_GUIDE.md#check-coding-tools) uses an enabled
+  model without switching to it. The Windows loopback journey covers consent,
+  failure, retry and Stop. Live model performance remains a separate gate.
 - [ ] **DD2.3** Measure prompt, schema, selected context and old evidence sizes
   with [token efficiency](../../../scripts/test-token-efficiency.py). Trace
   actual context failures before adjusting projection, deferred tool discovery
