@@ -24,6 +24,12 @@ def connect(host, endpoint):
     host.call('configure', preferences={'baseUrl': endpoint, 'model': 'fixture'}, apiKey='', rememberConnection=False)
 
 
+def implementation(call, session):
+    run = call('runs', session=session)[0]
+    journal = call('runEvents', session=session, runId=run['id'])
+    return next(event['data'] for event in journal if event['kind'] == 'implementation')
+
+
 def reach_limit(host, session, directory):
     call = host.call
     call('saveScopedSettings', session=session, scope='thread', revision=0, patch={'task': BUDGET})
@@ -185,6 +191,7 @@ def reopen(directory, case, endpoint, report):
     try:
         connect(host, endpoint)
         checkpoint = call('runCheckpoint', **identity)
+        report['implementation'] = implementation(call, session)
         report['priorState'] = checkpoint['run']['state']
         report['uncertain'] = [item['name'] for item in checkpoint['uncertainEffects']]
         expect(len(call('runs', session=session)) == 1, 'automatic restart')

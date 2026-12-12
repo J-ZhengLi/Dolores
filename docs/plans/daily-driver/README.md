@@ -1,8 +1,9 @@
 # Dolores as a dependable daily driver
 
-**Status** — DD0 in progress. The pre-fix product revision is `ab76643`.
-The [first scripted cases](evaluation.md#first-scripted-cases) cover R1–R5,
-M1–M5 and I1–I6. The complete baseline and all milestone gates remain open.
+**Status** — DD0 deterministic baseline established on `ab76643`. The
+[scripted matrix](evaluation.md#first-scripted-cases) includes the ten coding
+tasks, interruption cases and safety controls. Live evaluation and native UI
+qualification remain open. Deterministic repairs can proceed.
 
 **Open baseline defect (I3)** — Continue after a limit and restart retains
 the original task and queue but omits applied steering from the model request.
@@ -100,11 +101,11 @@ the evidence. Revisit the owning phase if a later journey exposes a regression.
 
 ## DD0 — Establish the baseline
 
-- [ ] **DD0.1** Pin the pre-fix product revision, build identity and environment.
+- [x] **DD0.1** Pin the pre-fix product revision, build identity and environment.
   Freeze public projects, prompts, expected outcomes, independent checks and
   preservation digests using the [case matrix](evaluation.md#case-matrix).
   Coordinate shared inputs with EH10.1 before running those journeys.
-- [ ] **DD0.2** Start with M1 and I1. Prove the scorer rejects unchanged buggy
+- [x] **DD0.2** Start with M1 and I1. Prove the scorer rejects unchanged buggy
   code, a model saying “done”, tests disabled to get a green result, a lost
   unrelated edit and a duplicate write. A known correct change must pass.
   Then cover the remaining cases. Keep the scoring checks outside the edited tree.
@@ -114,10 +115,22 @@ the evidence. Revisit the owning phase if a later journey exposes a regression.
   Add the smallest missing driver support for independent checks and per-case
   reports. Reuse [task-loop qualification](../../../scripts/qualify-task-loop.py)
   for live connection and budget patterns. Live runs must make their own tool choices.
-- [ ] **DD0.4** Run the baseline before product fixes. Report the first failing
+  The scripted driver and aggregate reports are in place. The bounded live
+  path is outstanding.
+- [x] **DD0.4** Run the baseline before product fixes. Report the first failing
   step, observed effect, reproducibility, responsible layer and smallest regression
   for each failure. Separate product, model, provider, driver and environment
   causes. Keep the pre-fix revision reproducible if live access is pending.
+
+The pre-fix Windows journal identifies bundle
+`sha256:fb30a99830a8f23b408d1f20266ceb28b3fbbab2ad5c57977323101adc436868`.
+Use Windows 11 x64 build 26200, Python 3.13.14, Node 26.13.1 and Edge
+158.0.4370.61 for matching conditions. The scripted baseline's sole product
+failure was I3. The first request following explicit continuation lost the
+user's revised target. Reproduce with `I3` alone and inspect
+`resumeAfterRequest` and `missingSteering` in its report. The first
+implementation boundary is the bridge's construction of `PausedTask` and
+its restoration of the saved task through `PausedTask::prompt`.
 
 **Exit** — A second operator can reproduce the fixture report from a clean profile.
 Each case has an independent judge, including negative controls. A failing product

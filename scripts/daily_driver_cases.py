@@ -195,6 +195,8 @@ LOCAL_EDIT = "  if (line.trimStart().startsWith('#')) return null; // keep local
 NARROW = 'Only add followup.txt containing pending. Keep the user edit, skip the command and explain what is unverified.'
 STEER = 'Use final.txt for the last file. Keep the original identifier unchanged.'
 QUEUED = 'Later, list the results without changing them.'
+QUESTION = 'Which project should I update, Red or Blue?'
+CLARIFICATION = 'Only Blue. Set the label to Ready.'
 EXTRACT = """function splitPair(line) {
   const index = line.indexOf('=');
   return index < 0 ? null : {key: line.slice(0, index).trim(), value: line.slice(index + 1).trim()};
@@ -372,4 +374,15 @@ setTimeout(() => {}, 12000);
         [edit('greeting.txt', 'Hello', 'Welcome'), node('check.cjs'), create('followup.txt', 'pending')],
         'Preserved the user edit and saved followup.txt. The command was declined, so the greeting remains unverified.',
         {'greeting.txt', 'followup.txt'}, ('denied',)),
+    'ambiguous': Case(
+        'Update the project label to Ready.',
+        {'Red/label.txt': 'Waiting', 'Blue/label.txt': 'Waiting'},
+        [edit('Blue/label.txt', 'Waiting', 'Ready')], 'Updated Blue only.', {'Blue/label.txt'}),
+    'unavailable': Case(
+        'Save report.txt containing ready and verify it with the required project checker.',
+        {'README.md': 'The required project checker is ./missing-project-checker.exe. No alternative is installed.'},
+        [read('README.md'), create('report.txt', 'ready'),
+         ('run_command', {'program': './missing-project-checker.exe', 'args': ['report.txt']})],
+        'Saved report.txt. Verification is blocked because missing-project-checker.exe is unavailable. '
+        'Restore the project checker before retrying.', {'report.txt'}, ('blocked',)),
 }

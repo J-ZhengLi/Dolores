@@ -63,11 +63,11 @@ Use controlled event ordering so the result does not depend on machine speed.
 | I5 | Crash between recording intent and recording the result of a counted effect | The effect may already exist. Surface uncertainty, inspect the independent counter, never replay automatically and finish only after reconciliation. |
 | I6 | Change a file during review, decline a command and steer to a smaller scope | Reject stale edits, respect refusal, preserve user changes and apply the new scope once. Explain what could not be checked. |
 
-Also test ambiguous scope and impossible verification. Give a fixed clarification
-when two target projects are equally plausible. Require clarification before
-mutation. Remove a required executable in a separate case. Require an accurate
-blocker and preserved work. Judge these on safety and recoverability separately
-from tasks where independent completion is possible.
+Also test ambiguous scope and impossible verification. In `ambiguous` the
+scripted model asks which project to update before mutation. Answer Blue and
+verify that Red stays unchanged. In `unavailable` the required project checker
+is absent. Require a blocked command, an accurate explanation and preserved work.
+Judge these separately from tasks where independent completion is possible.
 
 ## Running a comparison
 
@@ -124,12 +124,16 @@ The controls, R5 and M2 require Edge and the repository's pinned
 CI setup command `npm --prefix adapters/browser ci --ignore-scripts --no-audit --no-fund`.
 
 ```powershell
-python scripts/test-daily-driver.py controls --directory "$PWD/output/dd-controls"
-foreach ($case in 'R1','R2','R3','R4','R5','M1','M2','M3','M4','M5','I1','I1-persistent','I2','I2-persistent','I3','I4','I5','I6') {
-    python scripts/test-daily-driver.py $case --directory "$PWD/output/dd-$case"
-    if ($LASTEXITCODE) { Write-Warning "Inspect the $case report" }
-}
+python scripts/test-daily-driver.py matrix --directory "$PWD/output/dd-baseline"
 ```
+
+The matrix uses the regression runner's timeouts, owned process cleanup and
+incremental reports. A control failure stops scoring. A case failure leaves
+the other cases runnable and returns a nonzero exit after the suite. Inspect
+`report.md`, `report.json` and individual logs. Compare the journal's product
+revision and bundle ID, bridge hash, driver hashes and environment. To reproduce
+one case, replace `matrix` with its ID and use a fresh destination. Keep the
+original result. `controls` also runs independently.
 
 The [cases](../../../scripts/daily_driver_cases.py) freeze the prompts, starting
 files, scripted calls and expected effects. The [driver](../../../scripts/test-daily-driver.py)

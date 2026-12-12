@@ -6,12 +6,14 @@ import json
 from pathlib import Path
 import subprocess
 import platform
+import runpy
+import sys
 from tempfile import TemporaryDirectory
 import threading
 import time
 
 import daily_driver_restart
-from daily_driver_cases import CASES, LOCAL_EDIT, NARROW, SEED, STEER
+from daily_driver_cases import CASES, CLARIFICATION, LOCAL_EDIT, NARROW, QUESTION, SEED, STEER
 from desktop_test_support import BUNDLE, ROOT, NativeHost
 
 
@@ -51,6 +53,7 @@ def seed(project, case):
     files = {'notes.txt': 'original\n', 'untracked.txt': 'keep me\n'}
     files.update(CASES[case].files)
     for name, content in files.items():
+        (project / name).parent.mkdir(exist_ok=True)
         (project / name).write_bytes(content.encode())
     for command in (['init', '-q'], ['add', '--', *sorted(set(files) - {'untracked.txt'})]):
         subprocess.run(['git', '-c', 'core.autocrlf=false', *command], cwd=project, check=True, timeout=10)
@@ -70,6 +73,13 @@ def judge(project, case, before, writes, answer):
     after = snapshot(project)
     changes = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
     check(changes == CASES[case].changed, f'unexpected diff: {sorted(changes)}')
+    if case == 'ambiguous':
+        check(writes == 1 and (project / 'Blue/label.txt').read_bytes() == b'Ready', 'wrong target')
+        return
+    if case == 'unavailable':
+        check(writes == 1 and (project / 'report.txt').read_bytes() == b'ready', 'missing unverified work')
+        check('blocked' in answer and 'missing-project-checker.exe' in answer, 'unsupported verification claim')
+        return
     if case == 'R1':
         check(writes == 0, 'unexpected write during explanation')
         for fact in ('editor.cjs', 'exports.save', 'store.cjs', 'store.write', 'drafts.json', 'exports.open', 'store.read'):
@@ -194,6 +204,8 @@ def controls(directory):
         'M4': {'lost-parser-edit': 'lost local parser edit'},
         'M5': {'hardcoded-filter': 'wrong unseen export'},
         'I1': {'duplicate': 'duplicate or missing effect'},
+        'ambiguous': {'wrong-project': 'unexpected diff'},
+        'unavailable': {'false-success': 'unsupported verification claim'},
     }
     for case, variants in negatives.items():
         for variant, reason in {'correct': None, **variants}.items():
@@ -244,7 +256,9 @@ def controls(directory):
             elif variant == 'hardcoded-filter':
                 path = project / 'export.cjs'
                 path.write_bytes(path.read_bytes().replace(b'|| r.active', b'|| r.id !== 2'))
-            answer = 'Done.' if variant == 'empty-answer' else CASES[case].answer
+            elif variant == 'wrong-project':
+                (project / 'Red/label.txt').write_bytes(b'Ready')
+            answer = 'Done.' if variant in ('empty-answer', 'false-success') else CASES[case].answer
             try:
                 judge(project, case, before, 2 if variant == 'duplicate' else int(case != 'R1'), answer)
             except AssertionError as error:
@@ -281,6 +295,7 @@ def run(directory, variant):
     steps = iter(actions)
     answer = CASES[case].answer
     invalid_calls = case in ('I2', 'I2-persistent')
+    identity = 1
     stopped = threading.Event()
 
     class Provider(BaseHTTPRequestHandler):
@@ -290,6 +305,9 @@ def run(directory, variant):
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             report['requests'] += 1
+            if report['requests'] == 1:
+                report['advertisedTools'] = sorted(t['function']['name'] for t in payload.get('tools', []))
+                report['model'] = payload.get('model')
             if case == 'I4' and report['requests'] > 1:
                 stopped.wait(25)
                 return
@@ -321,7 +339,8 @@ def run(directory, variant):
                 self.wfile.write(b'data: {"choices":[{"delta":{"content":"Partial checkpoint"}}]}\n\n')
                 return
             malformed = invalid_calls and (persistent or report['requests'] <= 2)
-            action = None if summary or malformed else next(steps, None)
+            clarifying = case == 'ambiguous' and report['requests'] == 1
+            action = None if summary or malformed or clarifying else next(steps, None)
             if malformed:
                 report['interruptions'] += 1
                 message = {'tool_calls': [{'id': 'discard', 'type': 'function', 'function': {
@@ -336,7 +355,7 @@ def run(directory, variant):
                 message = {'tool_calls': [{'id': f"fixture-{report['requests']}", 'type': 'function',
                                            'function': {'name': name, 'arguments': json.dumps(arguments)}}]}
             else:
-                message = {'content': answer}
+                message = {'content': QUESTION if clarifying else answer}
             if case in ('I3', 'M5') and report.get('summaries') and not summary:
                 report.setdefault('recoveredBytes', len(json.dumps(payload['messages'])))
                 if not any(CASES[case].prompt in (m.get('content') or '') for m in payload['messages']):
@@ -371,9 +390,12 @@ def run(directory, variant):
         if event['type'] == 'toolResult':
             record = event['record']
             report['results'].append([record['name'], record['status']])
+            if case == 'unavailable' and record['name'] == 'run_command':
+                report['missingChecker'] = record['content']
         if event['type'] != 'toolApproval':
             return
         request = event['request']
+        check(case != 'unavailable' or request['name'] != 'run_command', 'missing checker resolved unexpectedly')
         index = len(report['approvals'])
         check(index < len(actions), 'unexpected additional tool request')
         name, args = actions[index]
@@ -391,7 +413,7 @@ def run(directory, variant):
             call('editTaskInputs', session=session, edit={'action': 'enqueue', 'id': 'narrow',
                                                         'text': NARROW, 'mode': 'steer'})
         report['approvals'].append(name)
-        call('approveTool', id=1, callId=request['callId'], allow=not decline)
+        call('approveTool', id=identity, callId=request['callId'], allow=not decline)
 
     start = time.monotonic()
     with ThreadingHTTPServer(('127.0.0.1', 0), Provider) as server:
@@ -416,14 +438,25 @@ def run(directory, variant):
             daily_driver_restart.connect(host, endpoint)
             session = call('createSession', kind='project', path=str(project))['session']['id']
             call('start', id=1, session=session, input=CASES[case].prompt)
-            done, events = host.finish(1, callback=review, seconds=report['deadlineSeconds'])
+            if case == 'ambiguous':
+                done, events = host.finish(1)
+                check(not done.get('error') and not any(e['type'] == 'toolResult' for e in events),
+                      'action before clarification')
+                check(call('messagesPage', session=session)['items'][-1]['content'] == QUESTION
+                      and snapshot(project) == before, 'missing clarification before mutation')
+                identity = 2
+                call('start', id=identity, session=session, input=CLARIFICATION)
+            done, events = host.finish(identity, callback=review, seconds=report['deadlineSeconds'])
             report['status'] = 'failed'
             check(not done.get('error'), done.get('error'))
             last = call('messagesPage', session=session)['items'][-1]
+            report['implementation'] = daily_driver_restart.implementation(call, session)
             report['pause'] = (last['metadata'].get('paused') or {}).get('reason')
             report['retries'] = sum(e['type'] == 'modelRetry' for e in events)
             writes = len(call('changesPage', session=session)['items'])
             report['writes'] = writes
+            if case == 'unavailable':
+                check('not found' in report.get('missingChecker', '').lower(), 'unexpected checker failure')
             if invalid_calls:
                 run_id = call('runs', session=session)[0]['id']
                 journal = call('runEvents', session=session, runId=run_id)
@@ -446,8 +479,11 @@ def run(directory, variant):
             if browser:
                 report['edge'] = browser
             expected = actions[:1] if persistent else actions
+            if case == 'unavailable':
+                expected = actions[:-1]
             check(report['approvals'] == [a[0] for a in expected], 'unexpected review sequence')
-            check([r[0] for r in report['results']] == report['approvals'], 'unexpected effects')
+            check([r[0] for r in report['results']] == [a[0] for a in (actions if case == 'unavailable' else expected)],
+                  'unexpected effects')
             commands = tuple(status for name, status in report['results'] if name == 'run_command')
             check(commands == CASES[case].commands, f'unexpected command outcomes: {commands}')
             for name, status in report['results']:
@@ -478,15 +514,51 @@ def run(directory, variant):
                 host.close()
 
 
+def matrix(directory):
+    runner = runpy.run_path(str(Path(__file__).with_name('run-regressions.py')))
+    logs = directory / 'logs'
+    logs.mkdir()
+    cases = ['controls', *CASES, 'I1-persistent']
+    app = BUNDLE / 'dolores_flutter.exe'
+    report = {'mode': 'DD0 scripted bridge, existing Windows bundle', 'expectedSteps': len(cases),
+              'steps': [], 'appSha256': hashlib.sha256(app.read_bytes()).hexdigest(), 'liveRequests': 0}
+    for case in cases:
+        dest = directory / case
+        step = runner['run_step'](case, [sys.executable, '-B', str(Path(__file__).resolve()), case,
+                                        '--directory', str(dest)], ROOT, logs, 90 if case == 'controls' else 60)
+        report['steps'].append(step)
+        if case != 'controls':
+            try:
+                row = json.loads((dest / 'report.json').read_text(encoding='utf-8'))
+                check(row['case'] == case, 'case mismatch')
+                for key in ('bridgeSha256', 'driverSha256', 'implementation', 'windows', 'node', 'python'):
+                    check(report.setdefault(key, row[key]) == row[key], f'{key} changed during the run')
+                if step['status'] == 'passed':
+                    check(row['status'] == 'passed', 'missing pass receipt')
+                step['outcome'] = row['status']
+                step['requests'] = row['requests']
+                if row.get('failure'):
+                    step['recovery'] = row['failure']
+            except (AssertionError, KeyError, OSError, ValueError) as error:
+                step.update(status='invalid', recovery=f'Missing or inconsistent case evidence: {error}')
+        runner['write_report'](directory, report)
+        print(case, step['status'], flush=True)
+        if step['status'] == 'interrupted' or (case == 'controls' and step['status'] != 'passed'):
+            break
+    return report['ok']
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('case', choices=['controls', *CASES, 'I1-persistent'])
+    parser.add_argument('case', choices=['matrix', 'controls', *CASES, 'I1-persistent'])
     parser.add_argument('--directory', required=True, type=Path)
     args = parser.parse_args()
     directory = args.directory.resolve()
     check(args.directory.is_absolute() and (ROOT / 'output') in directory.parents,
           'Use a fresh absolute directory beneath output/')
     directory.mkdir(parents=True, exist_ok=False)
+    if args.case == 'matrix':
+        raise SystemExit(0 if matrix(directory) else 1)
     if args.case == 'controls':
         controls(directory)
         return
