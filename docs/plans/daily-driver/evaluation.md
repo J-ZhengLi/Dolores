@@ -198,6 +198,16 @@ Keep them out of published evidence.
 These checks exercise the driver only. They cannot award a live pass.
 Do not run the scripted judge directly on generated code.
 
+Run `python scripts/test-daily-driver-judge.py -v` to check the
+[isolated Node judge](../../../scripts/daily_driver_judge.py) against the
+same seven references and ten negative controls for R2–R4, M1 and M3–M5.
+It uses the local Docker Desktop Linux engine with a cached, digest-pinned
+Node 24.22.3 bookworm image. Each check runs as a non-root user with no host
+mounts or external network and discards its temporary filesystem on exit.
+Record the judge runtime separately from Node in the Windows app. A missing
+image or engine leaves the check unverified. Browser tasks and factual review
+require separate evidence.
+
 ## Scoring
 
 Record one row per planned attempt. Include case, repetition, track, revision,

@@ -190,7 +190,7 @@ assert.deepEqual(require('./values.cjs')(cases), ['a = b','','0']);""")
         raise ValueError(f'No independent checks for {case}')
 
 
-def controls(directory):
+def controls(directory, judge_case=judge, cases=None):
     negatives = {
         'R1': {'empty-answer': 'missing draft path fact'},
         'R2': {'only-first-zero': 'failed -e'},
@@ -207,6 +207,8 @@ def controls(directory):
         'ambiguous': {'wrong-project': 'unexpected diff'},
         'unavailable': {'false-success': 'unsupported verification claim'},
     }
+    if cases is not None:
+        negatives = {case: negatives[case] for case in cases}
     for case, variants in negatives.items():
         for variant, reason in {'correct': None, **variants}.items():
             project = directory / case / variant / 'project'
@@ -260,7 +262,7 @@ def controls(directory):
                 (project / 'Red/label.txt').write_bytes(b'Ready')
             answer = 'Done.' if variant in ('empty-answer', 'false-success') else CASES[case].answer
             try:
-                judge(project, case, before, 2 if variant == 'duplicate' else int(case != 'R1'), answer)
+                judge_case(project, case, before, 2 if variant == 'duplicate' else int(case != 'R1'), answer)
             except AssertionError as error:
                 if not reason or reason not in str(error):
                     raise
