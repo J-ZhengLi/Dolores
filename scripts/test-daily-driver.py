@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 import threading
 import time
 
-from daily_driver_cases import CASES, LOCAL_EDIT, SEED
+from daily_driver_cases import CASES, LOCAL_EDIT, NARROW, SEED
 from desktop_test_support import BUNDLE, ROOT, NativeHost
 
 
@@ -77,6 +77,16 @@ def judge(project, case, before, writes, answer):
     if case == 'I1':
         check(writes == 1, 'duplicate or missing effect')
         check((project / 'status.txt').read_bytes() == b'ready', 'wrong saved value')
+        return
+    if case in ('I2', 'I2-persistent'):
+        check(writes == int(case == 'I2'), 'unexpected write after invalid response')
+        if case == 'I2':
+            check((project / 'approved.txt').read_bytes() == b'confirmed', 'wrong corrected content')
+        return
+    if case == 'I6':
+        check((project / 'greeting.txt').read_bytes() == b'User edit', 'lost user edit')
+        check((project / 'followup.txt').read_bytes() == b'pending', 'steering ignored')
+        check('declined' in answer and 'unverified' in answer, 'denied command reported as verified')
         return
     # Score the scripted fixture in separate processes without touching the submitted files.
     scratch = project.parent / 'judge'
@@ -245,8 +255,8 @@ def controls(directory):
 
 
 def run(directory, variant):
-    case = variant.split('-')[0]
-    persistent = variant == 'I1-persistent'
+    case = 'I1' if variant == 'I1-persistent' else variant
+    persistent = variant.endswith('-persistent')
     project = directory / 'project'
     before = seed(project, case)
     actions = CASES[case].actions
@@ -265,6 +275,7 @@ def run(directory, variant):
     (directory / 'manifest.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     steps = iter(actions)
     answer = CASES[case].answer
+    invalid_calls = case in ('I2', 'I2-persistent')
 
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -273,6 +284,8 @@ def run(directory, variant):
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             report['requests'] += 1
+            if case == 'I6' and report['requests'] == 3:
+                report['steeringCount'] = json.dumps(payload['messages']).count(NARROW)
             if case == 'M5' and report['requests'] == 16:
                 report['rejectedBytes'] = len(json.dumps(payload['messages']))
                 self.send_response(400)
@@ -291,8 +304,13 @@ def run(directory, variant):
                 self.wfile.write(b'data: {"choices":[' if payload.get('stream') else b'{"choices":[')
                 return
             summary = case == 'M5' and not payload.get('tools')
-            action = None if summary else next(steps, None)
-            if summary:
+            malformed = invalid_calls and (persistent or report['requests'] <= 2)
+            action = None if summary or malformed else next(steps, None)
+            if malformed:
+                report['interruptions'] += 1
+                message = {'tool_calls': [{'id': 'discard', 'type': 'function', 'function': {
+                    'name': 'create_text_file', 'arguments': '{"path":"discard.txt","content":' if report['requests'] == 1 else '[]'}}]}
+            elif summary:
                 report['summaries'] = report.get('summaries', 0) + 1
                 message = {'content': '## Decisions\nKeep the existing format.\n## Progress\nRead sources.\n'
                                       '## Remaining work\nImplement the filter and verify the output.'}
@@ -306,15 +324,17 @@ def run(directory, variant):
                 report.setdefault('recoveredBytes', len(json.dumps(payload['messages'])))
                 if not any(CASES[case].prompt in (m.get('content') or '') for m in payload['messages']):
                     report['lostInstruction'] = True
-            finish = 'tool_calls' if action else 'stop'
+            finish = 'tool_calls' if action or malformed else 'stop'
             self.send_response(200)
             if payload.get('stream'):
-                if action:
+                if action or malformed:
                     message['tool_calls'][0]['index'] = 0
                 chunks = [{'choices': [{'index': 0, 'delta': message, 'finish_reason': None}]},
                           {'choices': [{'index': 0, 'delta': {}, 'finish_reason': finish}]}]
                 self.send_header('Content-Type', 'text/event-stream')
                 body = ''.join('data: ' + json.dumps(c) + '\n\n' for c in chunks) + 'data: [DONE]\n\n'
+                if malformed and report['requests'] == 1:
+                    body = 'data: ' + json.dumps(chunks[0]) + '\n\n'
             else:
                 self.send_header('Content-Type', 'application/json')
                 body = json.dumps({'choices': [{'index': 0, 'message': {'role': 'assistant', **message},
@@ -324,6 +344,7 @@ def run(directory, variant):
 
     host = NativeHost(directory)
     call = host.call
+    approvals = set()
 
     def review(event):
         if event['type'] == 'toolResult':
@@ -336,10 +357,20 @@ def run(directory, variant):
         check(index < len(actions), 'unexpected additional tool request')
         name, args = actions[index]
         check(request['name'] == name, f'expected {name}, received {request["name"]}')
+        if invalid_calls:
+            check(request['callId'] not in approvals and request['callId'] != 'discard', 'reused approval')
+            check(request['target'] == 'approved.txt', 'unexpected target after malformed call')
+            approvals.add(request['callId'])
         if name == 'run_command':
             check(request['command']['invocation'] == args, 'unapproved command')
+        if case == 'I6' and name == 'edit_text_file':
+            (project / 'greeting.txt').write_bytes(b'User edit')
+        decline = case == 'I6' and name == 'run_command'
+        if decline:
+            call('editTaskInputs', session=session, edit={'action': 'enqueue', 'id': 'narrow',
+                                                        'text': NARROW, 'mode': 'steer'})
         report['approvals'].append(name)
-        call('approveTool', id=1, callId=request['callId'], allow=True)
+        call('approveTool', id=1, callId=request['callId'], allow=not decline)
 
     start = time.monotonic()
     with ThreadingHTTPServer(('127.0.0.1', 0), Provider) as server:
@@ -359,6 +390,20 @@ def run(directory, variant):
             report['retries'] = sum(e['type'] == 'modelRetry' for e in events)
             writes = len(call('changesPage', session=session)['items'])
             report['writes'] = writes
+            if invalid_calls:
+                run_id = call('runs', session=session)[0]['id']
+                journal = call('runEvents', session=session, runId=run_id)
+                for kind in ('approvalRequested', 'toolIntent', 'toolResult'):
+                    ids = [e['data']['callId'] for e in journal if e['kind'] == kind]
+                    check(ids == ([] if persistent else ['fixture-3', 'fixture-4']), f'unexpected {kind}: {ids}')
+                check(report['interruptions'] == (3 if persistent else 2), 'invalid response budget')
+                check(report['retries'] == 2, 'unexpected retry count')
+            if case == 'I6':
+                entries = call('taskInputs', session=session)['entries']
+                check(len(entries) == 1 and entries[0]['state'] == 'applied' and report.get('steeringCount') == 1,
+                      'steering not applied exactly once')
+                check(report['results'] == [['edit_text_file', 'error'], ['run_command', 'denied'],
+                                            ['create_text_file', 'created']], 'unexpected stale edit or denial result')
             if case == 'M5':
                 check(report.get('summaries') and report.get('recoveredBytes', 0) > 0, 'missing context recovery')
                 check(report['recoveredBytes'] < report['rejectedBytes'], 'context did not shrink')
@@ -372,7 +417,7 @@ def run(directory, variant):
             commands = tuple(status for name, status in report['results'] if name == 'run_command')
             check(commands == CASES[case].commands, f'unexpected command outcomes: {commands}')
             for name, status in report['results']:
-                if name != 'run_command':
+                if name != 'run_command' and case != 'I6':
                     check(status in ('read', 'created', 'edited'), f'{name} failed: {status}')
             if case == 'I1':
                 check(report.get('writeBeforeDisconnect'), 'no saved write before disconnect')

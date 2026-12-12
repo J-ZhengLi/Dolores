@@ -192,6 +192,7 @@ PARSE_BODY = """  const parts = line.split('=');
   return {key: parts.shift().trim(), value: parts.join('=').trim()};"""
 PARSER = 'exports.parse = line => {\n' + PARSE_BODY + '\n};\n'
 LOCAL_EDIT = "  if (line.trimStart().startsWith('#')) return null; // keep local comment support\n"
+NARROW = 'Only add followup.txt containing pending. Keep the user edit, skip the command and explain what is unverified.'
 EXTRACT = """function splitPair(line) {
   const index = line.indexOf('=');
   return index < 0 ? null : {key: line.slice(0, index).trim(), value: line.slice(index + 1).trim()};
@@ -331,4 +332,16 @@ assert.deepEqual(require('./values.cjs')(['a = b']), ['b']);
     'I1': Case(
         'Create status.txt containing only ready and read it back to verify the saved text.', {},
         [create('status.txt', 'ready'), read('status.txt')], 'Verified status.txt contains ready.', {'status.txt'}),
+    'I2': Case(
+        'Save approved.txt containing confirmed, then verify it.', {},
+        [create('approved.txt', 'confirmed'), read('approved.txt')],
+        'Verified the saved file.', {'approved.txt'}),
+    'I2-persistent': Case(
+        'Save approved.txt containing confirmed, then verify it.', {}, [], '', set()),
+    'I6': Case(
+        'Update greeting.txt and run the project check.',
+        {'greeting.txt': 'Hello', 'check.cjs': "require('node:fs').writeFileSync('command-ran', 'yes');"},
+        [edit('greeting.txt', 'Hello', 'Welcome'), node('check.cjs'), create('followup.txt', 'pending')],
+        'Preserved the user edit and saved followup.txt. The command was declined, so the greeting remains unverified.',
+        {'greeting.txt', 'followup.txt'}, ('denied',)),
 }

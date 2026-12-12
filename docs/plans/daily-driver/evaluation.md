@@ -125,12 +125,10 @@ CI setup command `npm --prefix adapters/browser ci --ignore-scripts --no-audit -
 
 ```powershell
 python scripts/test-daily-driver.py controls --directory "$PWD/output/dd-controls"
-foreach ($case in 'R1','R2','R3','R4','R5','M1','M2','M3','M4','M5') {
+foreach ($case in 'R1','R2','R3','R4','R5','M1','M2','M3','M4','M5','I1','I1-persistent','I2','I2-persistent','I6') {
     python scripts/test-daily-driver.py $case --directory "$PWD/output/dd-$case"
     if ($LASTEXITCODE) { throw "Inspect the $case report" }
 }
-python scripts/test-daily-driver.py I1 --directory "$PWD/output/dd-i1"
-python scripts/test-daily-driver.py I1-persistent --directory "$PWD/output/dd-i1-persistent"
 ```
 
 The [cases](../../../scripts/daily_driver_cases.py) freeze the prompts, starting
@@ -152,8 +150,13 @@ atomicity with malformed and invalid records and a corrected retry. M4 inserts
 an unstaged change into the parser before editing it. M5 forces a provider
 context rejection after 15 reads, checks that the smaller request still carries
 the original instruction and compares exported bytes on two data sets.
-I1 breaks the provider
-response after a committed write, once or throughout the retry allowance.
+
+I1 breaks the provider response after a committed write, once or throughout
+the retry allowance. I2 truncates streamed arguments, then returns an array
+instead of an object. Check the journal for the corrected call IDs and
+require fresh reviews. The persistent variant must pause without any effect.
+I6 edits the target after preview, declines a command and narrows the scope
+during review. Check delivery of the updated instruction and final file contents.
 These are scripted bridge checks. They do not measure live diagnosis or
 visible Windows controls.
 
