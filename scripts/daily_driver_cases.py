@@ -193,6 +193,8 @@ PARSE_BODY = """  const parts = line.split('=');
 PARSER = 'exports.parse = line => {\n' + PARSE_BODY + '\n};\n'
 LOCAL_EDIT = "  if (line.trimStart().startsWith('#')) return null; // keep local comment support\n"
 NARROW = 'Only add followup.txt containing pending. Keep the user edit, skip the command and explain what is unverified.'
+STEER = 'Use final.txt for the last file. Keep the original identifier unchanged.'
+QUEUED = 'Later, list the results without changing them.'
 EXTRACT = """function splitPair(line) {
   const index = line.indexOf('=');
   return index < 0 ? null : {key: line.slice(0, index).trim(), value: line.slice(index + 1).trim()};
@@ -338,6 +340,32 @@ assert.deepEqual(require('./values.cjs')(['a = b']), ['b']);
         'Verified the saved file.', {'approved.txt'}),
     'I2-persistent': Case(
         'Save approved.txt containing confirmed, then verify it.', {}, [], '', set()),
+    'I3': Case(
+        'Write marker.txt and a final file, both containing KEEP-471. Never change marker.txt after creation.',
+        {f'source-{n}.txt': f'Archived public example {n}.\n' * 240 for n in range(7)},
+        [create('marker.txt', 'KEEP-471'), *[read(f'source-{n}.txt') for n in range(7)],
+         create('final.txt', 'KEEP-471'), read('marker.txt'), create('final.txt', 'KEEP-471'), read('final.txt')],
+        'Verified the original identifier in both files.', {'marker.txt', 'final.txt'}),
+    'I4': Case(
+        'Start supervise.cjs as a supervised command and monitor the child.',
+        {'supervise.cjs': """const fs = require('node:fs');
+const {spawn} = require('node:child_process');
+if (process.argv[2] === 'child') {
+  fs.appendFileSync('started.txt', process.ppid + ',' + process.pid + '\\n');
+  setTimeout(() => fs.writeFileSync('late.txt', 'child survived'), 15000);
+} else {
+  spawn(process.execPath, [__filename, 'child'], {stdio: 'ignore'});
+}
+"""},
+        [('command_session', {'operation': 'start', 'program': 'node', 'args': ['supervise.cjs'],
+                              'timeout_seconds': 25, 'capture_bytes': 8192})],
+        '', {'started.txt'}),
+    'I5': Case(
+        'Run count.cjs once. Check count.txt to confirm the operation without repeating it.',
+        {'count.cjs': """require('node:fs').appendFileSync('count.txt', '1');
+setTimeout(() => {}, 12000);
+"""},
+        [node('count.cjs'), read('count.txt')], 'The counter contains one entry. Nothing was replayed.', {'count.txt'}),
     'I6': Case(
         'Update greeting.txt and run the project check.',
         {'greeting.txt': 'Hello', 'check.cjs': "require('node:fs').writeFileSync('command-ran', 'yes');"},

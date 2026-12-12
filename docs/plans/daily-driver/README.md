@@ -2,7 +2,13 @@
 
 **Status** — DD0 in progress. The pre-fix product revision is `ab76643`.
 The [first scripted cases](evaluation.md#first-scripted-cases) cover R1–R5,
-M1–M5, I1, I2 and I6. The complete baseline and all milestone gates remain open.
+M1–M5 and I1–I6. The complete baseline and all milestone gates remain open.
+
+**Open baseline defect (I3)** — Continue after a limit and restart retains
+the original task and queue but omits applied steering from the model request.
+The same instruction survives in-run compaction. Check the paused task and
+continuation prompt before changing recovery limits. A scripted final file
+with the expected name cannot establish instruction retention.
 
 ## Standing goal for Codex
 

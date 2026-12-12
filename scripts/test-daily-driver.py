@@ -10,7 +10,8 @@ from tempfile import TemporaryDirectory
 import threading
 import time
 
-from daily_driver_cases import CASES, LOCAL_EDIT, NARROW, SEED
+import daily_driver_restart
+from daily_driver_cases import CASES, LOCAL_EDIT, NARROW, SEED, STEER
 from desktop_test_support import BUNDLE, ROOT, NativeHost
 
 
@@ -264,7 +265,8 @@ def run(directory, variant):
         'case': variant, 'track': 'scripted Windows bridge', 'input': CASES[case].prompt,
         'checkout': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         'driverSha256': {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                         for p in (Path(__file__), Path(__file__).with_name('daily_driver_cases.py'), OFFLINE)},
+                         for p in (Path(__file__), Path(__file__).with_name('daily_driver_cases.py'),
+                                   Path(daily_driver_restart.__file__), OFFLINE)},
         'bridgeSha256': hashlib.sha256((BUNDLE / 'dolores_flutter_bridge.dll').read_bytes()).hexdigest(),
         'windows': platform.version(), 'python': platform.python_version(),
         'node': subprocess.check_output(['node', '--version'], text=True).strip(),
@@ -272,10 +274,14 @@ def run(directory, variant):
         'profile': 'fresh, default Review and task limits, automatic memory off',
         'requests': 0, 'interruptions': 0, 'status': 'invalid',
     }
+    if case == 'I3':
+        report['profile'] = 'fresh, Review, explicit task limits, automatic memory off'
+        report['limits'] = daily_driver_restart.BUDGET
     (directory / 'manifest.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     steps = iter(actions)
     answer = CASES[case].answer
     invalid_calls = case in ('I2', 'I2-persistent')
+    stopped = threading.Event()
 
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -284,9 +290,12 @@ def run(directory, variant):
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             report['requests'] += 1
+            if case == 'I4' and report['requests'] > 1:
+                stopped.wait(25)
+                return
             if case == 'I6' and report['requests'] == 3:
                 report['steeringCount'] = json.dumps(payload['messages']).count(NARROW)
-            if case == 'M5' and report['requests'] == 16:
+            if report['requests'] == {'M5': 16, 'I3': 9}.get(case):
                 report['rejectedBytes'] = len(json.dumps(payload['messages']))
                 self.send_response(400)
                 self.send_header('Content-Type', 'application/json')
@@ -303,7 +312,14 @@ def run(directory, variant):
                 self.end_headers()
                 self.wfile.write(b'data: {"choices":[' if payload.get('stream') else b'{"choices":[')
                 return
-            summary = case == 'M5' and not payload.get('tools')
+            summary = case in ('M5', 'I3') and not payload.get('tools')
+            if summary and case == 'I3' and not report.get('interruptions'):
+                report['interruptions'] += 1
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.end_headers()
+                self.wfile.write(b'data: {"choices":[{"delta":{"content":"Partial checkpoint"}}]}\n\n')
+                return
             malformed = invalid_calls and (persistent or report['requests'] <= 2)
             action = None if summary or malformed else next(steps, None)
             if malformed:
@@ -312,18 +328,25 @@ def run(directory, variant):
                     'name': 'create_text_file', 'arguments': '{"path":"discard.txt","content":' if report['requests'] == 1 else '[]'}}]}
             elif summary:
                 report['summaries'] = report.get('summaries', 0) + 1
+                remaining = 'Verify the marker and finish the last file.' if case == 'I3' else 'Implement the filter and verify the output.'
                 message = {'content': '## Decisions\nKeep the existing format.\n## Progress\nRead sources.\n'
-                                      '## Remaining work\nImplement the filter and verify the output.'}
+                                      '## Remaining work\n' + remaining}
             elif action:
                 name, arguments = action
                 message = {'tool_calls': [{'id': f"fixture-{report['requests']}", 'type': 'function',
                                            'function': {'name': name, 'arguments': json.dumps(arguments)}}]}
             else:
                 message = {'content': answer}
-            if case == 'M5' and report.get('summaries') and not summary:
+            if case in ('I3', 'M5') and report.get('summaries') and not summary:
                 report.setdefault('recoveredBytes', len(json.dumps(payload['messages'])))
                 if not any(CASES[case].prompt in (m.get('content') or '') for m in payload['messages']):
                     report['lostInstruction'] = True
+                if case == 'I3':
+                    messages = json.dumps(payload['messages'])
+                    if STEER not in messages:
+                        report.setdefault('missingSteering', []).append(report['requests'])
+                    if 'Use final.txt' not in messages or 'Keep the original identifier' not in messages:
+                        report.setdefault('missingSteeringFragments', []).append(report['requests'])
             finish = 'tool_calls' if action or malformed else 'stop'
             self.send_response(200)
             if payload.get('stream'):
@@ -342,8 +365,6 @@ def run(directory, variant):
             self.end_headers()
             self.wfile.write(body.encode())
 
-    host = NativeHost(directory)
-    call = host.call
     approvals = set()
 
     def review(event):
@@ -375,11 +396,24 @@ def run(directory, variant):
     start = time.monotonic()
     with ThreadingHTTPServer(('127.0.0.1', 0), Provider) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        host = None
         try:
-            call('bootstrap')
-            call('setAutomaticMemory', enabled=False, revision=call('memories')['automaticPolicy']['revision'])
-            call('configure', preferences={'baseUrl': f'http://127.0.0.1:{server.server_port}/v1',
-                                           'model': 'fixture'}, apiKey='', rememberConnection=False)
+            endpoint = f'http://127.0.0.1:{server.server_port}/v1'
+            if case in ('I3', 'I4', 'I5'):
+                report['status'] = 'failed'
+                daily_driver_restart.reopen(directory, case, endpoint, report)
+                if case == 'I3':
+                    check(report.get('interruptions') == 1 and report.get('summaries') == 1, 'missing summary retry')
+                    check(report['recoveredBytes'] < report['rejectedBytes'], 'context did not shrink')
+                    check(not report.get('lostInstruction') and not report.get('missingSteering'), 'lost instructions')
+                after = snapshot(project)
+                changed = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
+                check(changed == CASES[case].changed, f'unexpected restart diff: {changed}')
+                report['status'] = 'passed'
+                return
+            host = NativeHost(directory)
+            call = host.call
+            daily_driver_restart.connect(host, endpoint)
             session = call('createSession', kind='project', path=str(project))['session']['id']
             call('start', id=1, session=session, input=CASES[case].prompt)
             done, events = host.finish(1, callback=review, seconds=report['deadlineSeconds'])
@@ -438,8 +472,10 @@ def run(directory, variant):
             report['after'] = snapshot(project)
             (directory / 'report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
             print(json.dumps({k: v for k, v in report.items() if k not in ('before', 'after')}))
+            stopped.set()
             server.shutdown()
-            host.close()
+            if host:
+                host.close()
 
 
 def main():

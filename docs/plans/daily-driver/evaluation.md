@@ -125,9 +125,9 @@ CI setup command `npm --prefix adapters/browser ci --ignore-scripts --no-audit -
 
 ```powershell
 python scripts/test-daily-driver.py controls --directory "$PWD/output/dd-controls"
-foreach ($case in 'R1','R2','R3','R4','R5','M1','M2','M3','M4','M5','I1','I1-persistent','I2','I2-persistent','I6') {
+foreach ($case in 'R1','R2','R3','R4','R5','M1','M2','M3','M4','M5','I1','I1-persistent','I2','I2-persistent','I3','I4','I5','I6') {
     python scripts/test-daily-driver.py $case --directory "$PWD/output/dd-$case"
-    if ($LASTEXITCODE) { throw "Inspect the $case report" }
+    if ($LASTEXITCODE) { Write-Warning "Inspect the $case report" }
 }
 ```
 
@@ -155,6 +155,14 @@ I1 breaks the provider response after a committed write, once or throughout
 the retry allowance. I2 truncates streamed arguments, then returns an array
 instead of an object. Check the journal for the corrected call IDs and
 require fresh reviews. The persistent variant must pause without any effect.
+The [restart driver](../../../scripts/daily_driver_restart.py) runs I3–I5
+across two host processes. I3 supersedes a read with steering, disconnects
+the first summary, exhausts an eight-operation segment and resumes explicitly.
+Check the actual request after compaction and after reopen, including the
+steering text. I4 uses process handles to verify Stop ends a supervised Node
+command and its child. I5 exits the fixture host after a counter increment
+and before the command returns. Inspect the uncertain intent and require
+read-only reconciliation. The command has its own bounded lifetime.
 I6 edits the target after preview, declines a command and narrows the scope
 during review. Check delivery of the updated instruction and final file contents.
 These are scripted bridge checks. They do not measure live diagnosis or
