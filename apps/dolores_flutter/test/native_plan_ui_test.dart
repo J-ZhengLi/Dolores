@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -49,6 +50,9 @@ void main() {
       }
 
       var requests = 0, creates = 0;
+      const followUp = 'Which file did you create? Answer without edits.';
+      const steering = 'Verify only goal-report.txt. Skip extra.txt.';
+      final release = Completer<void>();
       final requestsBody = <Map>[];
       final server = (await tester.runAsync(() async {
         final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -90,13 +94,26 @@ void main() {
               };
               creates++;
             case 5:
-              text = 'Artifact created. Verification remains for the next segment.';
+              await release.future;
+              tool = 'create_text_file';
+              args = {'path': 'extra.txt', 'content': 'superseded'};
             case 6:
+              expect(jsonEncode(body['messages']), contains(steering));
+              text = 'Artifact created. Verification remains for the next segment.';
+            case 7:
+              final queued = (body['messages'] as List).last['content'];
+              expect(
+                queued,
+                startsWith('$followUp\n\nExplicit context snapshots'),
+              );
+              expect(queued, contains('PUBLIC_PLAN_SOURCE'));
+              text = 'I created goal-report.txt.';
+            case 8:
               tool = 'read_text_file';
               args = {'path': 'goal-report.txt'};
-            case 7:
+            case 9:
               tool = 'inspect_goal';
-            case 8:
+            case 10:
               tool = 'goal_progress';
               final receipt = jsonDecode(
                 (body['messages'] as List).lastWhere(
@@ -179,6 +196,10 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
           if (owned?.toolApproval != null &&
               find.byKey(const Key('allow-tool')).evaluate().isNotEmpty) {
+            expect(
+              jsonEncode(owned!.toolApproval),
+              isNot(contains('extra.txt')),
+            );
             await tester.ensureVisible(find.byKey(const Key('allow-tool')));
             await tester.tap(find.byKey(const Key('allow-tool')));
           }
@@ -266,7 +287,14 @@ void main() {
               'Inspect the selected context and propose a concrete plan.',
         ),
       );
-      await waitUntil(() => requests == 2 && !chat.busy && chat.error != null);
+      await waitUntil(
+        () =>
+            requests == 2 &&
+            !chat.busy &&
+            !chat.changing &&
+            chat.taskInputs['suspended'] == true &&
+            chat.error != null,
+      );
       expect(
         chat.error,
         anyOf(contains('unavailable tool'), contains('Planning mode refused')),
@@ -274,6 +302,8 @@ void main() {
       expect(File('${project.path}/goal-report.txt').existsSync(), false);
       expect(chat.planning['draft'] as String? ?? '', isEmpty);
       await tester.runAsync(chat.resumeInputs);
+      expect(chat.error, isNull);
+      expect(chat.inputsPaused, isFalse);
       await tester.runAsync(
         () => chat.send(
           taskInput: 'Continue inspection-only planning; do not request any execution tool.',
@@ -300,12 +330,30 @@ void main() {
       await tester.tap(find.byKey(const Key('execute-plan')));
 
       await tester.pump();
+      await waitUntil(() => requests == 5 && chat.busy);
+      for (final text in [followUp, steering]) {
+        chat.draft = text;
+        await tester.runAsync(() => chat.queueDraft(steer: text == steering));
+        expect(chat.error, isNull);
+        expect(chat.draft, isEmpty);
+      }
+      expect(
+        chat.inputEntries.where((e) => e['state'] == 'pending'),
+        hasLength(2),
+      );
+      release.complete();
       await waitUntil(() => chat.goal?['state'] == 'completed' && !chat.busy);
       await review;
-      expect(requests, 9);
+      expect(requests, 11);
       expect(creates, 1);
+      expect(File('${project.path}/extra.txt').existsSync(), isFalse);
+      expect(
+        File('${project.path}/public.txt').readAsStringSync(),
+        'PUBLIC_PLAN_SOURCE 世界',
+      );
+      expect(chat.inputEntries.where((e) => e['state'] == 'pending'), isEmpty);
       expect(chat.goal!['used']['segments'], 2);
-      expect(chat.goal!['used']['modelCalls'], 6);
+      expect(chat.goal!['used']['modelCalls'], 7);
       expect(chat.goal!['steps'][0]['evidence'], isNotEmpty);
       expect(
         File('${project.path}/goal-report.txt').readAsStringSync(),
@@ -324,6 +372,7 @@ void main() {
           'fileEffects': creates,
           'goal': saved,
           'artifactVerified': true,
+          'steerBeforeQueuedFollowUpAndGoalContinuation': true,
           'twoSegmentsSameBudget': true,
         }),
       );

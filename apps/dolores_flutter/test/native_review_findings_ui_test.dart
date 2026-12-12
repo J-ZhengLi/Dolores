@@ -113,21 +113,32 @@ void main() {
           final body =
               jsonDecode(await utf8.decoder.bind(request).join()) as Map;
           bodies.add(body);
-          final first = bodies.length == 1;
-          final delta = first
+          final edit = bodies.length == 1;
+          final tool = bodies.length <= 2;
+          final delta = tool
               ? {
                   'tool_calls': [
                     {
                       'index': 0,
-                      'id': 'public-repair',
+                      'id': 'public-repair-${bodies.length}',
                       'type': 'function',
                       'function': {
-                        'name': 'edit_text_file',
-                        'arguments': jsonEncode({
-                          'path': 'a.txt',
-                          'old_text': 'needs repair',
-                          'new_text': 'repaired empty input',
-                        }),
+                        'name': edit ? 'edit_text_file' : 'run_command',
+                        'arguments': jsonEncode(
+                          edit
+                              ? {
+                                  'path': 'a.txt',
+                                  'old_text': 'needs repair',
+                                  'new_text': 'repaired empty input',
+                                }
+                              : {
+                                  'program': 'node',
+                                  'args': [
+                                    '-e',
+                                    r"require('assert').strictEqual(require('fs').readFileSync('a.txt','utf8'),'repaired empty input\n'); console.log('PUBLIC_REPAIR_VERIFIED')",
+                                  ],
+                                },
+                        ),
                       },
                     },
                   ],
@@ -149,7 +160,7 @@ void main() {
                 {
                   'index': 0,
                   'delta': {},
-                  'finish_reason': first ? 'tool_calls' : 'stop',
+                  'finish_reason': tool ? 'tool_calls' : 'stop',
                 },
               ],
             },
@@ -169,12 +180,53 @@ void main() {
         'apiKey': '',
         'rememberConnection': true,
       });
-      final session =
+      final source =
           (await call('createSession', {
                 'kind': 'project',
                 'path': project.path,
               }))['session']['id']
               as String;
+      Future<Map> worktree(
+        String id,
+        String action, [
+        Map fields = const {},
+      ]) async {
+        Future<dynamic> request(Map request) =>
+            call('worktrees', {'session': id, 'request': request});
+        final started = await request({'action': action, ...fields});
+        final deadline = DateTime.now().add(const Duration(seconds: 25));
+        do {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 100)),
+          );
+          final poll = await request({'action': 'poll', 'job': started['job']});
+          if (poll['done'] == true) {
+            expect(poll['error'], isNull);
+            return poll['value'] as Map;
+          }
+        } while (DateTime.now().isBefore(deadline));
+        fail('Worktree operation timed out: $action');
+      }
+
+      final preview = await worktree(source, 'reviewCreate', {
+        'base': 'main',
+        'setup': 'skip',
+      });
+      final created = await worktree(source, 'create', {
+        'token': preview['token'],
+      });
+      final record = created['record'];
+      final session = record['session'] as String;
+      final root = Directory(record['root'] as String);
+      expect(
+        root.resolveSymbolicLinksSync(),
+        startsWith('${directory.parent.resolveSymbolicLinksSync()}\\'),
+      );
+      final file = File('${root.path}/a.txt');
+      expect(file.readAsStringSync(), 'original\n');
+      file.writeAsStringSync('needs repair\n');
+      final taskIndex = File("${record['identity']['gitDirectory']}/index");
+      final taskIndexBytes = taskIndex.readAsBytesSync();
       final memory = await call('memories', {'session': session});
       if (memory['automaticPolicy']['enabled'] == true) {
         await call('setAutomaticMemory', {
@@ -194,7 +246,7 @@ void main() {
         await chat.refreshInputs();
         await chat.dispatchNextInput();
       };
-      await t.runAsync(() => host.bind(session, project.path));
+      await t.runAsync(() => host.bind(session, root.path));
       final w = host.selected!;
       await t.runAsync(() => host.openDiff(w, 'a.txt', 'working'));
       viewport(t, const Size(1000, 900));
@@ -251,20 +303,31 @@ void main() {
       await t.pumpAndSettle();
       await t.pumpWidget(DoloresApp(chat: chat));
       await t.pump();
-      await wait(
-        () =>
-            chat.toolApproval != null &&
-            find.byKey(const Key('allow-tool')).evaluate().isNotEmpty,
+      for (final name in ['edit_text_file', 'run_command']) {
+        await wait(
+          () =>
+              chat.toolApproval?['name'] == name &&
+              find.byKey(const Key('allow-tool')).evaluate().isNotEmpty,
+        );
+        await t.ensureVisible(find.byKey(const Key('allow-tool')));
+        await t.tap(find.byKey(const Key('allow-tool')));
+        await t.pump();
+      }
+      await wait(() => bodies.length == 3 && !chat.busy && !chat.changing);
+      final last = (bodies.last['messages'] as List).lastWhere(
+        (message) => message['role'] == 'tool',
       );
-      await t.ensureVisible(find.byKey(const Key('allow-tool')));
-      await t.tap(find.byKey(const Key('allow-tool')));
-      await t.pump();
-      await wait(() => bodies.length == 2 && !chat.busy && !chat.changing);
+      expect(last['content'], contains('PUBLIC_REPAIR_VERIFIED'));
+      final tools = chat.messages.last['metadata']['agent']['tools'] as List;
+      expect(tools.last['name'], 'run_command');
+      expect(tools.last['status'], 'completed');
       expect(chat.error, isNull);
       expect(chat.draft, 'Retained unsent source draft 世界');
+      expect(file.readAsStringSync(), 'repaired empty input\n');
+      expect(taskIndex.readAsBytesSync(), taskIndexBytes);
       expect(
         File('${project.path}/a.txt').readAsStringSync(),
-        'repaired empty input\n',
+        'needs repair\n',
       );
       expect(File('${project.path}/.git/index').readAsBytesSync(), index);
       expect(
@@ -308,6 +371,19 @@ void main() {
         result['items'][0]['resolution']['comparison']['digest'],
         isNot(anchor['digest']),
       );
+      await t.pumpWidget(const SizedBox());
+      final archive = await worktree(session, 'reviewArchive');
+      await worktree(session, 'archive', {'token': archive['token']});
+      expect(root.existsSync(), isFalse);
+      final restore = await worktree(session, 'reviewRestore');
+      await worktree(session, 'restore', {'token': restore['token']});
+      expect(file.readAsStringSync(), 'repaired empty input\n');
+      expect(
+        File('${project.path}/a.txt').readAsStringSync(),
+        'needs repair\n',
+      );
+      expect(File('${project.path}/.git/index').readAsBytesSync(), index);
+      expect(await call('savedDraft', {'session': session}), chat.draft);
       await t.runAsync(() async {
         await File('${directory.parent.path}/review-findings-receipt.json')
             .writeAsString(
@@ -316,6 +392,8 @@ void main() {
                 'capturedHostLine': true,
                 'submittedOnce': inputs['entries'].length == 1,
                 'repairToolApplied': true,
+                'commandVerifiedManagedRepair': true,
+                'archiveRestoredRepair': true,
                 'sourceIndexRetained': true,
                 'draftRetained': true,
                 'resolutionRequiresLaterComparison': true,

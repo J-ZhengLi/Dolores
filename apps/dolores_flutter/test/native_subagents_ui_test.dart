@@ -62,6 +62,9 @@ void main() {
           bodies.add(body);
           requests++;
           final messages = body['messages'] as List;
+          String lastTool() =>
+              messages.lastWhere((m) => m['role'] == 'tool')['content']
+                  as String;
           final child = '${messages.first['content']}'.contains(
             'You are a scoped child',
           );
@@ -126,14 +129,14 @@ void main() {
                   ],
                 });
               case 1:
-                final report = jsonDecode(messages.last['content'] as String);
+                final report = jsonDecode(lastTool());
                 delta = tool('delegate_tasks', {
                   'childId': report['children'][1]['childId'],
                   'action': 'followUp',
                   'message': 'Clarify the exact observed evidence; keep the same ownership.',
                 });
               case 2:
-                final report = jsonDecode(messages.last['content'] as String);
+                final report = jsonDecode(lastTool());
                 delta = tool('delegate_tasks', {
                   'childId': report['children'][0]['childId'],
                   'action': 'inspect',
@@ -141,16 +144,10 @@ void main() {
               case 3:
                 delta = tool('read_text_file', {'path': 'retained.txt'});
               case 4:
-                expect(
-                  '${messages.last['content']}',
-                  contains('PUBLIC_RETAINED'),
-                );
+                expect(lastTool(), contains('PUBLIC_RETAINED'));
                 delta = tool('read_text_file', {'path': 'sibling.txt'});
               default:
-                expect(
-                  '${messages.last['content']}',
-                  contains('PUBLIC_SIBLING'),
-                );
+                expect(lastTool(), contains('PUBLIC_SIBLING'));
                 delta = {
                   'content': 'PUBLIC_PARENT_VERIFIED retained file bytes; interrupted child requires review.',
                 };

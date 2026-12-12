@@ -10,6 +10,7 @@ import 'package:dolores_flutter/message_frame.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'attention_test.dart' show NoticeWindow;
 import 'frost_design_test.dart' show viewport;
 
 void main() => promptBranchFlow();
@@ -98,13 +99,16 @@ void promptBranchFlow({bool managed = false}) {
       }
 
       final bodies = <Map>[];
+      const question = 'What did the receipt establish?';
+      final sideRequests = <Map>[];
       server = await t.runAsync(() async {
         final s = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         s.listen((request) async {
           final body =
               jsonDecode(await utf8.decoder.bind(request).join()) as Map;
-          bodies.add(body);
-          final n = bodies.length;
+          final side = bodies.length == 4 && sideRequests.isEmpty;
+          (side ? sideRequests : bodies).add(body);
+          final n = side ? 0 : bodies.length;
           final tool = switch (n) {
             1 => managed ? 'edit_text_file' : 'create_text_file',
             5 => 'read_text_file',
@@ -123,6 +127,7 @@ void promptBranchFlow({bool managed = false}) {
                       }
               : {'path': 'a.txt'};
           final text = switch (n) {
+            0 => 'The original effect was recorded.',
             2 => 'First saved effect receipt.',
             3 => 'Old answer for the prompt being edited.',
             4 => 'Later original answer to keep archived.',
@@ -192,7 +197,17 @@ void promptBranchFlow({bool managed = false}) {
       final parent = ChatController(bridge, ownsBridge: false)..loading = false;
       await t.runAsync(parent.refresh);
       await t.runAsync(() => parent.select(session));
-      host = AppHost(parent);
+      final prefs = await call('attention', {
+        'request': {'action': 'preferences'},
+      }) as Map;
+      await call('attention', {
+        'request': {
+          'action': 'savePreferences',
+          'preferences': {...prefs, 'enabled': true},
+        },
+      });
+      final window = NoticeWindow();
+      host = AppHost(parent, attentionWindow: window);
       viewport(t, const Size(1100, 900));
       await t.pumpWidget(DoloresApp(chat: parent, host: host));
       await t.pumpAndSettle();
@@ -217,6 +232,47 @@ void promptBranchFlow({bool managed = false}) {
       );
       parent.draft = 'Keep newer parent draft 世界';
       await t.runAsync(parent.checkpointDraft);
+      final found = await call('history', {
+        'request': {
+          'action': 'search',
+          'query': {
+            'filter': {'text': 'Prompt to revise', 'archive': 'visible'},
+            'cursor': null,
+          },
+        },
+      });
+      expect(found['items'][0]['session']['id'], session);
+      final quote = await call('sideConversation', {
+        'session': session,
+        'request': {
+          'action': 'preview',
+          'message': parent.messages[1]['id'],
+          'excerpt': 'First saved effect receipt.',
+        },
+      });
+      await t.runAsync(
+        () => parent.createSide(session, {
+          'id': 'side-${DateTime.now().microsecondsSinceEpoch}-0',
+          'quote': quote,
+          'question': question,
+        }),
+      );
+      await t.pumpAndSettle();
+      final side = host.visible;
+      expect(side.sideConversation!['origin']['parent'], session);
+      await t.runAsync(side.send);
+      await wait(() => !side.busy && side.messages.length == 2);
+      expect(jsonEncode(sideRequests.single['messages']), contains(question));
+      expect(
+        jsonEncode(sideRequests.single),
+        contains('First saved effect receipt.'),
+      );
+      expect(
+        jsonEncode(sideRequests.single),
+        isNot(contains('Keep newer parent draft')),
+      );
+      await t.runAsync(() => host!.select(session));
+      await t.pumpAndSettle();
       await call('editGoal', {
         'session': session,
         'edit': {
@@ -379,9 +435,25 @@ void promptBranchFlow({bool managed = false}) {
       expect(bodies, hasLength(4));
       await t.tap(find.text('Close'));
       await t.pumpAndSettle();
-      await t.tap(find.byKey(const Key('send')));
-      await wait(() => child.toolApproval != null);
+      await t.runAsync(() => host!.select(side.session!));
+      await t.pumpAndSettle();
+      await t.runAsync(child.send);
+      await wait(
+        () =>
+            child.toolApproval != null &&
+            window.shown.any((n) => n.endsWith(':approval')),
+      );
+      final notice = window.shown
+          .lastWhere((n) => n.endsWith(':approval'))
+          .split(':')
+          .first;
+      final pending = child.toolApproval!['callId'];
+      await t.runAsync(() => window.opened!(notice));
+      await t.pumpAndSettle();
+      expect(host.visible, child);
+      expect(child.toolApproval!['callId'], pending);
       expect(child.toolApproval!['name'], 'read_text_file');
+      expect(bodies, hasLength(5));
       await t.runAsync(() => child.decideTool(true));
       await wait(
         () => !child.busy && !child.changing && child.messages.length == 4,
@@ -441,7 +513,9 @@ void promptBranchFlow({bool managed = false}) {
       ).writeAsStringSync(
         jsonEncode({
           'scope': 'Rendered controls and normal native bridge with public loopback provider; no real-model or physical desktop reliability claim',
-          'providerRequests': bodies.length,
+          'providerRequests': bodies.length + sideRequests.length,
+          'foundParentAndAskedLinkedQuestion': true,
+          'notificationOpenedBranchReview': true,
           'folder': managed ? 'managed' : 'shared',
           'originalToolAppliedOnce': true,
           'currentFilesInspected': true,

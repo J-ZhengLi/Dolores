@@ -96,7 +96,14 @@ void main() {
           final body =
               jsonDecode(await utf8.decoder.bind(request).join()) as Map;
           bodies.add(body);
-          final step = toolStep++ % 4;
+          final step = toolStep++;
+          final names = (body['tools'] as List).map(
+            (t) => t['function']['name'],
+          );
+          expect(
+            names,
+            contains(step < 0 ? 'discover_tools' : 'read_skill_resource'),
+          );
           final system = (body['messages'] as List).first['content'] as String;
           final identityText = RegExp(
             r'Host-pinned package identity: (\{[^\n]+\})',
@@ -119,8 +126,16 @@ void main() {
                       'id': 'resource-${bodies.length}',
                       'type': 'function',
                       'function': {
-                        'name': 'read_skill_resource',
-                        'arguments': jsonEncode(args),
+                        'name': step < 0
+                            ? 'discover_tools'
+                            : 'read_skill_resource',
+                        'arguments': jsonEncode(
+                          step < 0
+                              ? {
+                                  'names': ['read_skill_resource'],
+                                }
+                              : args,
+                        ),
                       },
                     },
                   ],
@@ -178,6 +193,9 @@ void main() {
       addTearDown(t.view.resetPhysicalSize);
       addTearDown(t.view.resetDevicePixelRatio);
       for (final scope in ['project', 'global']) {
+        final deferred = scope == 'project';
+        toolStep = deferred ? -1 : 0;
+        bodies.clear();
         final session =
             (await call('createSession', {
                   'kind': scope == 'project' ? 'project' : 'side',
@@ -336,7 +354,9 @@ void main() {
         );
         expect(
           (preview['tools'] as List).any(
-            (v) => v['name'] == 'read_skill_resource',
+            (v) =>
+                v['name'] ==
+                (deferred ? 'discover_tools' : 'read_skill_resource'),
           ),
           isTrue,
         );
@@ -373,18 +393,21 @@ void main() {
             messages.lastWhere((m) => m['role'] == 'assistant')['metadata']
                 as Map;
         final tools = metadata['agent']['tools'] as List;
-        expect(tools.length, 3);
+        expect(tools.length, deferred ? 4 : 3);
+        if (deferred) expect(tools.first['name'], 'discover_tools');
         expect(
-          tools.every(
-            (tool) =>
-                tool['name'] == 'read_skill_resource' &&
-                tool['status'] == 'read',
-          ),
+          tools
+              .skip(deferred ? 1 : 0)
+              .every(
+                (tool) =>
+                    tool['name'] == 'read_skill_resource' &&
+                    tool['status'] == 'read',
+              ),
           isTrue,
         );
         expect(metadata['context']['skills'][0]['package']['id'], id1);
-        final sent = bodies.skip(bodies.length - 4).toList();
-        expect(sent.length, 4);
+        final sent = bodies;
+        expect(sent.length, deferred ? 5 : 4);
         expect(
           jsonEncode(sent.last['messages']),
           contains('PUBLIC_PACKAGE_V1'),
