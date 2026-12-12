@@ -162,10 +162,13 @@ live baseline stays open while deterministic repairs proceed.
   [Recorded work](../../USER_GUIDE.md#larger-files-and-command-output) follows
   tool results through archiving and Continue. A zero exit alone cannot
   establish whether a command tested the requested behavior.
-- [ ] **DD1.4** Exercise repeated no-op reads, varied failed commands, denied
+- [x] **DD1.4** Exercise repeated no-op reads, varied failed commands, denied
   actions, malformed calls and genuinely productive repetition. Use observed
   failures to refine bounded recovery. A denial must never trigger an equivalent
   workaround. At a limit, stop with actionable evidence.
+  [Task budgets](../../design/task-budgets.md) describe unchanged reads and
+  literal command refusals. Different programs or arguments still require
+  policy checks and review. Dolores cannot infer every equivalent action.
 
 **Exit** — All completion counterexamples are rejected. A valid repair can still
 finish. A normal answer to a question needs no artificial test run. A paused or

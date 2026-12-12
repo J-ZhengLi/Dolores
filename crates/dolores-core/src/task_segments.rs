@@ -58,12 +58,11 @@ pub async fn save(
             session_keep.insert(*last);
         }
     }
+    let mut denials = std::collections::HashSet::new();
     for (index, tool) in summary.tools.iter().enumerate() {
-        if tool
-            .command
-            .as_ref()
-            .is_some_and(|c| unresolved.contains(c))
-            || session_keep.contains(&index)
+        if tool.command.as_ref().is_some_and(|c| {
+            unresolved.contains(c) || (tool.status == "denied" && denials.insert(c))
+        }) || session_keep.contains(&index)
             || recent_desktop.contains(&tool.call_id)
         {
             kept.push(tool.clone());

@@ -1833,10 +1833,15 @@ pub async fn run_agent_with_step_prompt(
                         plugin.discard(&request);
                         (request.target, "superseded", "Not run: new user steering is pending. Reconsider this operation after reading it.".into())
                     } else if denied.contains(&denial)
+                        || request.command.as_ref().is_some_and(|c| shared.command_denied(&c.invocation))
                         || !approval.authorize(&request, cancel.clone()).await?
                     {
                         plugin.discard(&request);
-                        denied.insert(denial);
+                        if let Some(command) = &request.command {
+                            shared.deny_command(&command.invocation);
+                        } else {
+                            denied.insert(denial);
+                        }
                         (request.target, "denied", if external {
                             "Native approval did not permit this extension tool request. Inspect its run receipt before retrying."
                         } else {
@@ -2099,7 +2104,7 @@ fn checkpoint_reply(summary: AgentSummary, answer: &str) -> AgentReply {
     }
 }
 fn no_progress_reply(summary: AgentSummary) -> AgentReply {
-    AgentReply { pause: Some(PauseReason::NoProgress), answer: "Dolores paused after repeated tool failures. Your progress and completed changes are saved. Inspect the failed results and resolve their cause or choose another approach before Continue. No later queued operation ran and no permission was expanded.".into(), summary }
+    AgentReply { pause: Some(PauseReason::NoProgress), answer: "Dolores paused after repeated failures or unchanged reads. Progress and completed changes are saved. Inspect failed results and resolve their cause, or narrow the search before continuing. No later queued operation ran and no permission was expanded.".into(), summary }
 }
 
 fn subagent_pause(tools: &[ToolRecord]) -> Option<PauseReason> {

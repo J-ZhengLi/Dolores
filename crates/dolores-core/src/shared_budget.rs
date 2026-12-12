@@ -4,6 +4,7 @@ use std::sync::Mutex;
 
 /// Reservations count attempts, including blocked/failed work. Never refunded.
 pub struct SharedTaskBudget {
+    denied_commands: Mutex<std::collections::HashSet<crate::CommandSpec>>,
     automatic: std::sync::atomic::AtomicBool,
     limit: TaskBudget,
     used: Mutex<SharedTaskUsage>,
@@ -22,12 +23,26 @@ pub struct SharedTaskUsage {
 impl SharedTaskBudget {
     pub fn new(limit: TaskBudget) -> Self {
         Self {
+            denied_commands: Mutex::default(),
             automatic: std::sync::atomic::AtomicBool::new(false),
             limit,
             used: Mutex::new(SharedTaskUsage::default()),
             ledger: None,
             error: Mutex::new(None),
         }
+    }
+    // A child, a different command tool or Continue cannot reset a task refusal.
+    pub fn deny_command(&self, command: &crate::CommandSpec) {
+        self.denied_commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(command.clone());
+    }
+    pub(crate) fn command_denied(&self, command: &crate::CommandSpec) -> bool {
+        self.denied_commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(command)
     }
     pub fn usage(&self) -> SharedTaskUsage {
         *self.used.lock().unwrap_or_else(|e| e.into_inner())

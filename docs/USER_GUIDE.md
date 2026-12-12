@@ -787,6 +787,12 @@ Dolores pages UTF-8 files by line or byte, including files above 1 MiB and long 
 
 ## Recovering an interrupted task
 
+If Dolores keeps reading the same unchanged files or encounters repeated
+failures, it pauses before any later queued action. Inspect the last tool
+results. Correct the cause or give a narrower instruction. **Continue** keeps
+a declined command declined even if the model switches between direct and
+supervised execution. Send a new request if you want to reconsider the command.
+
 Open Activity → Earlier tasks, select the latest interrupted, stopped, failed or paused run, and inspect its checkpoint and Changes. Prepare resume draft puts a recovery request in an empty composer; sending it starts fresh work with current settings. Earlier tool calls are never replayed automatically. The checkpoint distinguishes proposed operations, returned receipts and uncertain effects. Large checkpoints need a smaller scoped request.
 
 Drafts in saved chats are kept locally after a short typing pause. Failed sends and interrupted submitted messages can be restored after restart. Save failures keep the text visible; copy it or edit again to retry. The newest keystrokes within the short debounce interval may not survive a crash.

@@ -6,7 +6,23 @@ Brick 10.1 adds a versioned synthetic corpus and effective scoped task allowance
 
 With an explicit model cap, the final available model call reports results without tools. Resource/context checkpoints and explicit tool/step/output limits retain the partial response and receipts. Each explicit Continue increments the saved segment count, uses fresh preparation/decisions and never replays pending calls. At the segment ceiling, change Task limits deliberately after reviewing saved work; refusal occurs before another provider request. Legacy paused messages start at segment one. Journal windows seal at 2,048 events under one stable run ID and monotonic event sequence. Full evidence stays in SQLite; inspection uses bounded pages. Execution maintenance atomically saves full summary fragments and the next compact context before retaining only active evidence. A failed save or summary stops before another request. Manual recovery prompts use bounded previews, preserving complete evidence in task history. Legacy store/approval plugins without durable-segment support retain the bounded 64/128 fallback.
 
-Failure detection stops before a third identical failed tool request, or after six consecutive failed requests. Canonical argument JSON and the tool name identify retries independently of call IDs. Successful tool work clears the streak; nonzero/incomplete command receipts and MCP `isError` results are failures. The check also runs between queued calls, preventing later effects after a pause. Provider thinking, long human review and repeated successful reads do not count as failures. No-progress pauses retain their evidence and require a changed approach or resolved cause before explicit Continue. Declined one-use write/command/MCP previews are discarded through registry/logging/scoped adapters so they cannot fill a long run or retain execution authority.
+Failure detection stops before a third identical failed request or after six
+consecutive attempts without progress. Canonical argument JSON and the tool
+name identify retries independently of call IDs. The check also runs between
+queued calls. A pause prevents later effects and retains the results.
+
+Nonzero or incomplete final command receipts and MCP `isError` results count
+as failures. A running command session or session list cannot clear a failure.
+Provider thinking and review time do not count. An unchanged file read,
+folder listing or search contributes to the six-attempt limit only after the
+same request returned the same result. A changed result, new read or other
+successful work clears the streak. Only failures trigger the pre-dispatch
+retry check. Read comparisons use bounded, in-memory digests.
+
+A refusal covers the same literal program and arguments across direct and
+supervised commands in a shared task. Continue restores refusals from the
+paused receipts. New requests follow normal review. Declined one-use previews
+are discarded through registry, logging and scoped adapters.
 
 `scripts/coding-baselines.py` freezes six cases: understand a project, repair unchanged checks, a two-file feature, an edit near the end of a larger file, limit recovery and Stop at approval. Prepare a fresh folder; evaluate actual files/reply against the external criteria. The evaluator runs fixed local checks with an isolated bytecode cache and deadline. It does not send model requests or automatically classify unknown causes. User-account commands can reach the evaluator, so this is a development baseline rather than an independently contained adaptation trial (12.2/13.1).
 

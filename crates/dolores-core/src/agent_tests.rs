@@ -222,6 +222,83 @@ async fn distinct_failure_streak_pauses_but_successful_work_clears_it() {
 }
 
 #[tokio::test]
+async fn repeated_unchanged_reads_pause_before_the_next_queued_action() {
+    let read = Arc::new(Read {
+        count: AtomicUsize::new(0),
+    });
+    let approval = Approval {
+        allow: true,
+        count: AtomicUsize::new(0),
+    };
+    let provider = Scripted {
+        calls: Mutex::new(
+            (0..9)
+                .map(|n| call(&format!("read-{n}"), "readme"))
+                .collect(),
+        ),
+        loop_forever: false,
+    };
+    let (events, _receiver) = mpsc::channel(128);
+    let reply = run_agent(
+        &provider,
+        context(),
+        &[read.clone() as Arc<dyn ToolPlugin>],
+        &approval,
+        events,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.pause, Some(PauseReason::NoProgress));
+    assert_eq!(read.count.load(Ordering::SeqCst), 7);
+    assert!(reply.answer.contains("unchanged"));
+}
+
+#[test]
+fn changed_read_results_are_progress_but_varied_failed_commands_are_not() {
+    let mut watchdog = crate::agent_watchdog::FailureWatchdog::default();
+    let mut record: ToolRecord = serde_json::from_value(json!({
+        "callId":"read","target":"result","name":"read_text_file","status":"read","content":""
+    }))
+    .unwrap();
+    for n in 0..12 {
+        record.content = format!("result {n}");
+        assert!(!watchdog.record(&call("read", "result"), &record));
+    }
+    for supervised in [false, true] {
+        let mut watchdog = crate::agent_watchdog::FailureWatchdog::default();
+        record.name = if supervised {
+            "command_session"
+        } else {
+            "run_command"
+        }
+        .into();
+        record.status = "completed".into();
+        for n in 0..6 {
+            let mut request = call(&format!("check-{n}"), "result");
+            request.name = record.name.clone();
+            request.arguments = json!({"program":"node","args":[format!("test-{n}")]}).to_string();
+            if supervised {
+                record.content =
+                    json!({"session":{"id":n.to_string(),"state":"running"}}).to_string();
+                assert!(!watchdog.record(&request, &record));
+            }
+            record.content = if supervised {
+                json!({"session":{"id":n.to_string(),"state":"completed","cleanupComplete":true,"exitCode":1,"truncated":false}})
+            } else {
+                json!({"reason":"completed","exitCode":1,"truncated":false})
+            }.to_string();
+            assert_eq!(
+                watchdog.record(&request, &record),
+                n == 5,
+                "{}",
+                record.name
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn automatic_resource_checkpoint_keeps_receipts_and_never_runs_pending_calls() {
     let read = Arc::new(Read {
         count: AtomicUsize::new(0),
@@ -231,8 +308,12 @@ async fn automatic_resource_checkpoint_keeps_receipts_and_never_runs_pending_cal
         count: AtomicUsize::new(0),
     };
     let provider = Scripted {
-        calls: Mutex::new(vec![]),
-        loop_forever: true,
+        calls: Mutex::new(
+            (0..65)
+                .map(|n| call(&format!("read-{n}"), &format!("file-{n}")))
+                .collect(),
+        ),
+        loop_forever: false,
     };
     let (events, _receiver) = mpsc::channel(1024);
     let reply = run_agent(
@@ -1602,6 +1683,50 @@ async fn session_start_and_input_reach_review_but_invalid_executable_shapes_do_n
         async fn invoke(&self, _: &ToolRequest, _: CancellationToken) -> Result<String, String> {
             panic!("These operations must be denied or refused before dispatch")
         }
+    }
+    for reverse in [false, true] {
+        let mut calls = vec![
+            ToolCall {
+                id: "direct".into(),
+                name: "run_command".into(),
+                arguments: json!({"program":"node","args":["--version"]}).to_string(),
+            },
+            ToolCall {
+                id: "session".into(),
+                name: "command_session".into(),
+                arguments: json!({"operation":"start","program":"node","args":["--version"]})
+                    .to_string(),
+            },
+        ];
+        if reverse {
+            calls.reverse();
+        }
+        let provider = Scripted {
+            calls: Mutex::new(calls),
+            loop_forever: false,
+        };
+        let approval = Approval {
+            allow: false,
+            count: AtomicUsize::new(0),
+        };
+        let (events, _receiver) = mpsc::channel(32);
+        let reply = run_small_agent(
+            &provider,
+            context(),
+            &[Arc::new(CommandMock), Arc::new(SessionMock(0))],
+            &approval,
+            events,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.summary.tools.len(), 2);
+        assert!(reply.summary.tools.iter().all(|r| r.status == "denied"));
+        assert_eq!(
+            approval.count.load(Ordering::SeqCst),
+            1,
+            "denial bypassed by changing command tools"
+        );
     }
     for case in 0..6 {
         let operation = match case {

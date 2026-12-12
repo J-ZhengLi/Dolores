@@ -1918,6 +1918,15 @@ pub(super) async fn execute(
         } else {
             dolores_core::SharedTaskBudget::new(task)
         });
+        if let Some((paused, ..)) = &prior {
+            for receipt in &paused.receipts {
+                if receipt.status == "denied" {
+                    if let Some(command) = &receipt.command {
+                        shared.deny_command(command);
+                    }
+                }
+            }
+        }
         #[cfg(windows)]
         if let Some(binding) = log.as_ref().and_then(|log| log.dsh_prompt.get()) {
             binding
