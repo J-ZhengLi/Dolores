@@ -55,7 +55,14 @@ fn capacity_uses_model_allowance_and_recovery_preserves_literals_without_calls()
         name: "create_text_file".into(),
         arguments: "{}".into(),
     });
-    let restored = restored_context(&m, &checkpoint, &[], "Host goal/constraints").unwrap();
+    let restored = restored_context(
+        &m,
+        &checkpoint,
+        &[],
+        &WorkSummary::default(),
+        "Host goal/constraints",
+    )
+    .unwrap();
     assert!(restored[1].content.contains("Original objective 世界"));
     assert!(restored[1].content.contains("Keep this correction"));
     assert!(restored
@@ -127,6 +134,7 @@ fn restoration_keeps_user_images_and_labels_the_latest_tool_observation() {
         &[original.clone()],
         &checkpoint,
         &[receipt],
+        &WorkSummary::default(),
         "Keep constraints",
     )
     .unwrap();

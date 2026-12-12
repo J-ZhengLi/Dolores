@@ -734,6 +734,7 @@ pub async fn run_agent_with_step_prompt(
         })
         .collect();
     let mut window_start = 0;
+    let mut retained_tools = 0;
     let mut messages: Vec<_> = context
         .into_iter()
         .map(|m| AgentMessage {
@@ -911,6 +912,7 @@ pub async fn run_agent_with_step_prompt(
                     &instructions,
                     &checkpoint,
                     &summary.tools,
+                    &summary.work,
                     &base_system,
                 ) {
                     Ok(context) => context,
@@ -930,7 +932,7 @@ pub async fn run_agent_with_step_prompt(
         // Retain the full working context while sealing old UI/receipt segments.
         if rolling
             && (compacted
-                || summary.tools.len() >= 32
+                || summary.tools.len().saturating_sub(retained_tools) >= 32
                 || summary.model_calls.saturating_sub(window_start) >= 24
                 || output_bytes >= MAX_OUTPUT_BYTES / 2)
         {
@@ -962,6 +964,7 @@ pub async fn run_agent_with_step_prompt(
                 }
             }
             window_start = summary.model_calls;
+            retained_tools = summary.tools.len();
             output_bytes = 0;
         }
         steering.extend(collect_steering(

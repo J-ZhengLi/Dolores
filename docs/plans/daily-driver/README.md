@@ -188,11 +188,15 @@ unverified outcome survives reopen with its original evidence.
   [Check coding tools](../../USER_GUIDE.md#check-coding-tools) uses an enabled
   model without switching to it. The Windows loopback journey covers consent,
   failure, retry and Stop. Live model performance remains a separate gate.
-- [ ] **DD2.3** Measure prompt, schema, selected context and old evidence sizes
+- [x] **DD2.3** Measure prompt, schema, selected context and old evidence sizes
   with [token efficiency](../../../scripts/test-token-efficiency.py). Trace
   actual context failures before adjusting projection, deferred tool discovery
   or compaction. Preserve original instructions, later steering, relevant file
   identities, failed checks, outstanding decisions and access to full receipts.
+  The [long-task fixture](../../../scripts/test-long-task-soak.py) checks the
+  first request after a deliberately incomplete summary. It must retain an
+  early clarification, a later correction and a changed file, then retrieve
+  an original receipt. Recovery stops if essential evidence cannot fit.
 - [ ] **DD2.4** Exercise [context recovery](../../../crates/dolores-core/src/context_recovery.rs)
   with provider rejection, reasoning overhead, interrupted summaries and repeated
   truncation. Check the next action against the original constraints. Keep retry,

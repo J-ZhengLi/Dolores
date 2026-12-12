@@ -101,10 +101,16 @@ reasoning before the next request. This never exposes private reasoning text. If
 before the next request. Stop, genuine provider failures and no-progress detection
 remain separate from context maintenance.
 
-Continue and in-run context restoration use at most 16 KiB of tool-evidence
-previews rather than embedding every full result, argument list and diff. Keep
-unresolved command checks first, then recent receipts, retaining their original
-order. Mark shortened fields and omitted records; keep short literal commands
+Continue and in-run context restoration use at most 16 KiB of tool evidence.
+When sealing a segment, keep completed clarification receipts available.
+Restore those answers in full, recent changed-file labels from the bounded
+work summary and the latest evidence for each unresolved command. If they
+cannot fit, stop before dispatch and direct the user to Run history. Answers
+carry no permission. File labels can be shortened and older changes can
+fall out of the last 24 work items. Inspect full receipts and current files
+before acting. Fill spare room with recent receipts and present the selected
+records in their original order. Mark shortened fields and omitted records.
+Keep short literal commands
 exact. Oversized commands are explicitly marked previews and must not be
 reconstructed or executed from truncated text. Large partial replies also become
 marked previews. Original task constraints and full saved receipts stay intact;

@@ -59,11 +59,19 @@ pub async fn save(
         }
     }
     let mut denials = std::collections::HashSet::new();
+    let mut answer_bytes = 0;
     for (index, tool) in summary.tools.iter().enumerate() {
+        if tool.is_user_answer() {
+            answer_bytes += tool.content.len();
+            if answer_bytes > crate::continuation::EVIDENCE_LIMIT {
+                return Err(crate::continuation::ANSWERS_TOO_LARGE.into());
+            }
+        }
         if tool.command.as_ref().is_some_and(|c| {
             unresolved.contains(c) || (tool.status == "denied" && denials.insert(c))
         }) || session_keep.contains(&index)
             || recent_desktop.contains(&tool.call_id)
+            || tool.is_user_answer()
         {
             kept.push(tool.clone());
             steps.push(summary.tool_steps.get(index).copied().unwrap_or(0));

@@ -53,6 +53,8 @@ def main():
     seen = set()
     failures = []
     metrics = []
+    choice = 'Keep the first part. ' + 'Retain its format. ' * 30 + 'PUBLIC_BLUE_TARGET'
+    correction = 'KEEP_STEERED. Preserve the original first part.'
     began = time.monotonic()
 
     class Provider(BaseHTTPRequestHandler):
@@ -69,6 +71,16 @@ def main():
                 return
             if not any('KEEP_EARLY_CONSTRAINT' in m.get('content', '') for m in body['messages']):
                 failures.append('Original constraint missing from request')
+            if state['summaries'] and 'afterRecovery' not in state:
+                content = '\n'.join(m.get('content') or '' for m in body['messages'])
+                state['afterRecovery'] = {
+                    'answer': choice in content,
+                    'steering': correction in content,
+                    'changedFile': 'part-0.txt' in content,
+                }
+                for key, retained in state['afterRecovery'].items():
+                    if not retained:
+                        failures.append(f'Missing {key} after compaction')
             metrics.append({'tools': len(body['tools']),
                             'messageBytes': len(json.dumps(body['messages'], ensure_ascii=False).encode())})
             for message in body['messages']:
@@ -122,7 +134,12 @@ def main():
                     return
                 if body.get('stream') is not True:
                     failures.append('Stalled complete-response mode was repeated')
-            if state['actions'] < args.steps:
+            if state['actions'] == 2 and not state.get('asked'):
+                state['asked'] = True
+                name, arguments = 'request_user_input', {'questions': [
+                    {'id': 'format', 'question': 'How should the first part be handled?',
+                     'options': [{'label': 'Preserve'}, {'label': 'Reformat'}]}]}
+            elif state['actions'] < args.steps:
                 n = state['actions']
                 if n % 4 == 0:
                     part = state['created']
@@ -193,6 +210,12 @@ def main():
         complete_waits = 0
         while time.monotonic() < deadline and done is None:
             for event in call('poll', id=1):
+                if event['type'] == 'userQuestion':
+                    assert not state.get('answered')
+                    state['answered'] = True
+                    call('editTaskInputs', session=session, edit={'action': 'enqueue', 'id': 'keep-first',
+                                                                  'text': correction, 'mode': 'steer'})
+                    call('answerQuestion', id=1, callId=event['request']['callId'], answers=[choice])
                 if event['type'] == 'modelActivity' and event['phase'] == 'waitingComplete':
                     complete_waits += 1
                 if event['type'] == 'modelStep' and not draft_saved:
@@ -213,6 +236,7 @@ def main():
         assert not done.get('error'), done.get('error')
         assert not failures, failures
         assert state['overflowInjected'] and state['summaries'] > 0, state
+        assert state.get('answered') and all(state['afterRecovery'].values()), state
         assert state['actions'] == args.steps and state['commandFinished'], state
         assert state['historyVerified'], 'Agent must recover an original early receipt after compaction'
         assert (project / 'src/deep/new.txt').read_text() == 'KEEP_EARLY_CONSTRAINT NESTED_SCOPE_RULE'

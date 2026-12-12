@@ -123,6 +123,7 @@ pub fn restored_context(
     messages: &[AgentMessage],
     checkpoint: &ContextCheckpoint,
     receipts: &[crate::ToolRecord],
+    work: &crate::WorkSummary,
     system: &str,
 ) -> Result<Vec<AgentMessage>, String> {
     let users: Vec<_> = messages
@@ -135,7 +136,8 @@ pub fn restored_context(
     if instructions.len() > 32768 {
         return Err("User instructions need more room than this recovery checkpoint. Saved instructions remain; inspect and resume with a scoped request.".into());
     }
-    let evidence = crate::continuation::receipt_previews(receipts, 16 * 1024);
+    let evidence =
+        crate::continuation::receipt_previews(receipts, work, crate::continuation::EVIDENCE_LIMIT)?;
     let make = |role: &str, content: String| AgentMessage {
         role: role.into(),
         content,

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 const MAX_ITEMS: usize = 24;
 
-/// Display only. Full receipts remain authoritative for verification and recovery.
+/// Display and recovery hints only. Full receipts remain authoritative.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorkSummary {
     items: Vec<Item>,
@@ -38,6 +38,14 @@ fn label(text: &str) -> String {
 }
 
 impl WorkSummary {
+    pub(crate) fn changed_file_labels(&self) -> Vec<&str> {
+        self.items
+            .iter()
+            .filter(|item| matches!(item.status.as_str(), "created" | "edited"))
+            .map(|item| item.target.as_str())
+            .collect()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.items.is_empty() && !self.omitted && !self.unresolved
     }

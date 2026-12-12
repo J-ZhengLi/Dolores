@@ -174,10 +174,10 @@ impl Engine {
         }
         if let Some(source_id) = continuation {
             let saved_session = session.as_deref().ok_or("Continue needs a saved chat.")?;
-            let (source, partial, _) =
+            let (source, partial, work) =
                 continuation::source(self.store.as_ref(), saved_session, source_id)?;
             continuation::validate_input(&input, &source)?;
-            source.prompt(&partial)?;
+            source.prompt(&partial, &work)?;
         }
         let session = match session {
             Some(id) => Some(id),
@@ -1531,8 +1531,8 @@ pub(super) async fn execute(
             );
         }
     }
-    if let Some((paused, partial, _)) = &prior {
-        context.last_mut().unwrap().content = paused.prompt(partial)?;
+    if let Some((paused, partial, work)) = &prior {
+        context.last_mut().unwrap().content = paused.prompt(partial, work)?;
     }
     let context = if !tools.is_empty() {
         dolores_core::prepare_permission_context(
