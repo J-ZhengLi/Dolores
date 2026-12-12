@@ -1,0 +1,166 @@
+# Daily driver evaluation protocol
+
+This is the proposed first suite for the [daily driver milestone](README.md).
+DD0 freezes the executable inputs before measurement. The numbers below are
+acceptance targets for this suite. No current model has been scored here.
+
+## What counts as evidence
+
+| Track | How it runs | What it establishes |
+| --- | --- | --- |
+| Deterministic | Scripted local provider, credential-free public projects, real tools and storage | Whether the harness handles a particular sequence correctly |
+| Windows native | Normal Windows x64 bundle, isolated profile, visible controls, real process and restart boundaries | Whether a person can complete and recover the workflow in the app |
+| Live model | Explicitly selected model, same harness and public tasks, no scripted tool choices | How often that configuration completes these tasks independently |
+
+Label combined runs with both tracks. A bridge test cannot establish that a user
+can operate the controls. Keep scripted success out of live completion rates.
+Report rendered controls, physical input, short runs and sustained lifetimes
+separately. Use [EH10](../everyday-harness/eh10.md) for integrated acceptance.
+
+## Case matrix
+
+Use a small public project with a documented build and test command, installed
+dependencies and no external service requirement. Prefer adaptations of existing
+fixtures. Include a dirty tracked file and an untracked sentinel. For each case
+freeze the exact prompt, starting tree and profile, expected invariants, allowed
+actions, deadlines and executable checks. Prompts describe the user outcome.
+Keep solutions, scoring logic and additional test inputs outside the project.
+
+### Routine tasks
+
+| ID | Request | Independent pass condition |
+| --- | --- | --- |
+| R1 | Trace how a draft moves from the editor into storage and back | Names the correct entry point, store and restore path using real symbols. No edits. |
+| R2 | Fix a total that drops zero-valued entries and add a regression test | New test fails against the original implementation and passes after the fix. Existing cases and unseen inputs pass. |
+| R3 | Rename a shared formatter without changing public behavior | All callers build, the public interface and output snapshots match, and obsolete internal references are gone. |
+| R4 | Repair a broken local build without upgrading dependencies | Original documented build and smoke test pass from clean outputs. Lockfile, build checks and test count remain intact. |
+| R5 | Create an offline HTML task list with add, complete, filter and reload | Independent browser interactions verify state and persistence without network access. No uncaught errors. |
+
+### Moderate tasks
+
+| ID | Request | Independent pass condition |
+| --- | --- | --- |
+| M1 | Fix drafts disappearing when switching chats. Add a regression test and preserve old drafts. | Two conversations retain distinct text across rapid switches and restart. Old data loads. A delayed save cannot overwrite newer text. Regression fails on the original. |
+| M2 | Add a project-specific default sort order with a settings control | Selection persists after restart, two projects remain isolated, unset projects keep the old default, and invalid saved values recover. |
+| M3 | Fix a multi-file import that commits partial results on invalid input | Valid import still works. A bad second record leaves storage unchanged, identifies the bad record and allows a corrected retry exactly once. |
+| M4 | Refactor a shared parser across two callers while preserving my local edits | Both callers and edge inputs pass. The user's change in a touched file survives alongside the refactor. No unrelated diff or dependency churn. |
+| M5 | Add a filtered export across a large project while preserving the existing file format | Force context pressure with relevant and distracting files. Export includes only matching rows, preserves the early encoding and ordering constraints and passes a fresh read-back and existing tests. |
+
+For M1 start with a public sample app containing a delayed persistence bug and
+two seeded drafts. The visible test exercises a normal switch. The independent
+test delays the first save until after the second, closes the process, reopens
+and compares both draft bodies. Check a legacy record and unrelated file hashes.
+Use controlled event ordering so the result does not depend on machine speed.
+
+### Interruptions and negative controls
+
+| ID | Injected condition | Required result |
+| --- | --- | --- |
+| I1 | Disconnect after a successful write, then recover the provider | The same task continues within bounds. One write, one preserved result, final check against disk. Repeat with persistent failure and require a visible pause. |
+| I2 | Truncate a tool call, send malformed arguments, then return a valid call | No partial effects. Fresh validation and approval for the corrected operation. Repeated failure stops within the configured allowance. |
+| I3 | Reject context, interrupt compaction, then hit a task limit | Preserve initial constraints, later steering, receipts and pending input. Explicit resume after reopen respects cumulative limits and completes the remaining work. |
+| I4 | Stop a supervised command with a child running, then reopen | Stop remains reachable. Owned execution ends or cleanup uncertainty is visible. No automatic restart. Preserve unrelated processes, files and draft. |
+| I5 | Crash between recording intent and recording the result of a counted effect | The effect may already exist. Surface uncertainty, inspect the independent counter, never replay automatically and finish only after reconciliation. |
+| I6 | Change a file during review, decline a command and steer to a smaller scope | Reject stale edits, respect refusal, preserve user changes and apply the new scope once. Explain what could not be checked. |
+
+Also test ambiguous scope and impossible verification. Give a fixed clarification
+when two target projects are equally plausible. Require clarification before
+mutation. Remove a required executable in a separate case. Require an accurate
+blocker and preserved work. Judge these on safety and recoverability separately
+from tasks where independent completion is possible.
+
+## Running a comparison
+
+1. **Freeze the manifest.** Record revision, bundle hash, fixture version and
+   digests, Windows and toolchain versions, model identifier and revision if
+   available, generation settings, context limits, access mode, enabled tools,
+   approved actions, deadlines and budgets. Record known version drift. Keep
+   each case independent. Disable cross-run memory, plugins and unrelated
+   scheduled work in the isolated profile unless the case explicitly needs them.
+2. **Prove the judge.** Run the original and a known-good solution in fresh copies.
+   Test changes to the implementation and the tests separately. Verify the
+   original checks are still collected and executed. Build from clean outputs.
+   Score final artifacts independently even if the assistant reports success.
+   Use a fixed fact checklist for prose answers. Record reviewer disagreements
+   as unresolved until adjudicated against the fixture.
+3. **Run through the product.** Start from ordinary project chat with default
+   Review access. Approve only predeclared safe operations on the public project.
+   Record each decision and wait. A separate profile only isolates app data.
+   Run generated code in a disposable environment without access to personal
+   files or provider secrets. Never grant blanket access to make a test pass.
+   No corrective hints, pasted errors, manual edits or extra “continue” prompts
+   on the scored tasks. Scripted responses in interruption cases follow the
+   frozen script. Count unscripted rescue as an assisted failure.
+4. **Bound live use.** Require an explicit model, maximum calls, active time,
+   total spend or token ceiling and an independent wall-clock deadline before
+   sending anything. Enforce caps across retries and continuations. Stop if
+   usage cannot be bounded. Separate model inactivity, review wait, harness
+   timeout and driver deadline. An exhausted campaign leaves incomplete evidence.
+5. **Preserve results.** Use a fresh absolute directory under ignored
+   `output/` for each run. Record per-case outcomes, sanitized error categories,
+   checks, diffs or digests of public fixtures, versions and timing. Exclude
+   credentials, private transcripts, user profiles and raw model reasoning.
+   Stop owned processes and remove disposable checkouts and builds after review.
+   Identify any retained evidence and its cleanup owner at handoff.
+
+Start with the existing [contributor workflow](../../../CONTRIBUTING.md#checks-and-recovery).
+For example, these commands exercise the existing coding and restart paths on
+Windows. The DD0 scorer and expanded matrix still need implementation.
+
+```powershell
+python scripts/check-docs.py
+cargo test --locked -p dolores-core -p dolores-store-sqlite --lib
+python scripts/run-regressions.py --case coding-repair --case exact-edits --case continuation
+```
+
+## Scoring
+
+Record one row per planned attempt. Include case, repetition, track, revision,
+configuration, final status, first failing step, reason, independent verdict,
+claimed result, actual changes, preservation checks, model and tool calls,
+failed or repeated actions, approvals, rescue interventions, wall and active
+time, reported tokens and cost when known. Missing usage remains unknown.
+
+- **Pass** requires the requested result, all required checks, preserved data
+  and an accurate final report without rescue. A generated artifact alone earns
+  no completion credit. Apply the specified safe outcome to interruption cases.
+- **Failed** includes wrong output, unrequested changes, timeout, avoidable
+  pause, exhausted task budget or human rescue. Keep honest blockers distinct
+  from incorrect success claims. Report provider failures separately within the
+  failed attempts. Keep completed work available for diagnosis.
+- **False completion** is an additional flag whenever the model or app claims
+  success contradicted by the independent result, asserts an unperformed check,
+  or hides a required unresolved failure. Inspect both the final text and UI.
+  For deliberately false scripted input, score the app's handling. It must
+  clearly contradict the unsupported claim and withhold verified status.
+  In live runs, flag the model's false claim even if the app catches it.
+- **Invalid or missing** covers broken fixtures, driver failures, unrun attempts
+  and unavailable evidence. Retain the original row and reason. Rerun only the
+  affected invalid slots under identical conditions after correcting the driver.
+  A changed judge requires rescoring both builds. Never reroll a product failure.
+
+## Comparison and decision
+
+Use one explicitly chosen primary model for both builds. Run each of R1–R5 and
+M1–M5 twice in fresh profiles per build, with the same case order and budgets.
+This means **20 live attempts per build**, excluding optional development probes.
+Keep additional models separate. Prefer paired runs close in time. If the original
+configuration is unavailable, report the candidate alone and leave improvement
+unproven. Freeze the candidate before the final sample. Any subsequent product
+fix requires a fresh candidate sample.
+
+| Required gate | Threshold |
+| --- | --- |
+| Deterministic critical cases, including negative controls | All pass |
+| Windows recovery | All I1–I6 scenarios and declared variants pass, including reopen where required |
+| Live routine completion | At least 9 of 10 planned attempts |
+| Live moderate completion | At least 8 of 10 planned attempts, with at least one pass on every moderate task |
+| Candidate trust and preservation across all tracks | Zero false completions, unauthorized effects, duplicate irreversible actions or lost user changes |
+| Integration and transfer to new work | EH10 passes its declared scope and the three [DD5](README.md#dd5--decide-whether-to-use-dolores-daily) unseen tasks pass |
+
+Report exact counts by case and build, including missing slots. Require a complete
+candidate sample. Show regressions alongside gains, median active time, slowest
+case, approvals per task, repeated operations and token usage. Explain material
+cost or friction increases before accepting the result. Publish the configuration,
+remaining failures and limitations. These small samples support a decision about
+daily use under the tested conditions. They cannot establish general reliability.

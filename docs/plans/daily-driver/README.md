@@ -1,0 +1,209 @@
+# Dolores as a dependable daily driver
+
+**Status** — Planned. Start with DD0. No baseline or milestone pass is claimed.
+
+## What a user should be able to do
+
+Open a project in the Windows x64 app, select a working model and ask in ordinary
+chat, “Fix the bug that loses drafts when I switch conversations. Add a regression
+test and check that existing drafts still load.” Dolores should locate the cause,
+make a focused change, exercise the fix and report the result. If interrupted,
+it should preserve the user's work and explain the next safe action. The user
+shouldn't need to configure a goal, write a plan for the model, paste logs back
+into chat or keep asking it to finish.
+
+The draft bug is a proposed synthetic exercise. The motivating observation is
+that moderate coding tasks have failed in everyday use. Capture additional
+examples as small public reproductions without copying private projects or chats.
+
+## Scope and decisions
+
+- Make the existing Flutter and Rust harness dependable for one person doing
+  project work. Keep the current conversation owner, provider interfaces, tool
+  permissions, command supervision, SQLite journal and recovery paths.
+- Start in a fresh profile with the default Review policy. Measure approval
+  friction explicitly. Preserve existing access choices, limits and drafts.
+  Keep ordinary chat and explicit goals as distinct workflows.
+- Use the [evaluation protocol](evaluation.md) for case definitions, scoring
+  and exit thresholds. DD0–DD5 below own this milestone's work and status.
+  [EH10](../everyday-harness/eh10.md) owns the six integrated journeys and its
+  own completion decision. Share fixtures and receipts where the assertions match.
+- Defer new personas, autonomous learning, plugin families, more delegation
+  modes, broad computer control and visual redesign. Fix regressions involving
+  existing extensions when they break the coding path. [HC07 and HC08](../harness-compatibility/README.md)
+  retain their independent status. No release, signing or platform expansion is implied.
+
+## Delivery order
+
+| Phase | Depends on | Deliverable and decision |
+| --- | --- | --- |
+| DD0 | Current master | Frozen cases, trustworthy scorer, baseline and ranked failures |
+| DD1 | DD0 deterministic baseline | Consistent outcomes for chat, commands and goals |
+| DD2 | DD0, DD1 evidence rules | Usable model setup and context retention under pressure |
+| DD3 | DD1, DD2 | Independent completion of moderate coding work |
+| DD4 | DD1–DD3 | Safe interruption, recovery and steering through the app |
+| DD5 | DD0–DD4 and EH10 prerequisites | Integrated Windows evidence, live comparison and dogfooding decision |
+
+Run a focused before/after case at each step. Fix data loss, wrong-project
+effects, replay or false success immediately when reproduced. Otherwise prioritize
+the earliest shared cause of the most failed moderate tasks. Treat proposed
+runtime changes as hypotheses. If an existing path passes, keep it and record
+the evidence. Revisit the owning phase if a later journey exposes a regression.
+
+## DD0 — Establish the baseline
+
+- [ ] **DD0.1** Pin the pre-fix product revision, build identity and environment.
+  Freeze public projects, prompts, expected outcomes, independent checks and
+  preservation digests using the [case matrix](evaluation.md#case-matrix).
+  Coordinate shared inputs with EH10.1 before running those journeys.
+- [ ] **DD0.2** Start with M1 and I1. Prove the scorer rejects unchanged buggy
+  code, a model saying “done”, tests disabled to get a green result, a lost
+  unrelated edit and a duplicate write. A known correct change must pass.
+  Then cover the remaining cases. Keep the scoring checks outside the edited tree.
+- [ ] **DD0.3** Reuse the [regression runner](../../../scripts/run-regressions.py)
+  for compatible save/restore pairs. Exercise the real bridge and local tools
+  against scripted responses, including wrong proposals and partial responses.
+  Add the smallest missing driver support for independent checks and per-case
+  reports. Reuse [task-loop qualification](../../../scripts/qualify-task-loop.py)
+  for live connection and budget patterns. Live runs must make their own tool choices.
+- [ ] **DD0.4** Run the baseline before product fixes. Report the first failing
+  step, observed effect, reproducibility, responsible layer and smallest regression
+  for each failure. Separate product, model, provider, driver and environment
+  causes. Keep the pre-fix revision reproducible if live access is pending.
+
+**Exit** — A second operator can reproduce the fixture report from a clean profile.
+Each case has an independent judge, including negative controls. A failing product
+case is useful baseline evidence. A broken judge blocks comparisons. An unavailable
+live baseline stays open while deterministic repairs proceed.
+
+## DD1 — Make completion claims trustworthy
+
+- [ ] **DD1.1** Reproduce the mismatch between [command classification](../../../crates/dolores-core/src/command_outcome.rs)
+  and [goal evidence](../../../crates/dolores-store-sqlite/src/goals.rs).
+  Cover zero exit with lost capture, retained full logs, failed cleanup, running
+  sessions, malformed receipts, unrelated successes and an exact successful rerun.
+  Use the shared command outcome rules for both direct and supervised commands.
+- [ ] **DD1.2** Trace evidence through the [run journal](../../../crates/dolores-flutter-bridge/src/run_journal.rs),
+  [goal tools](../../../crates/dolores-flutter-bridge/src/goals.rs) and storage.
+  A returned result can describe failure. A write establishes a change. Require
+  evidence appropriate to a requested check and invalidate stale verification
+  after relevant edits. Test a write-only “verified” claim alongside the
+  [existing receipt tests](../../../crates/dolores-store-sqlite/src/goal_tests.rs).
+  Where relevance cannot be established, show what remains unverified. Preserve
+  legitimate read-only questions and historical receipts.
+- [ ] **DD1.3** In the [agent loop](../../../crates/dolores-core/src/agent.rs)
+  and [conversation owner](../../../crates/dolores-flutter-bridge/src/conversation.rs),
+  distinguish a saved reply from a verified task. Show the changed files, checks
+  actually run, failures and remaining work even when model prose is optimistic.
+  Keep user criteria immutable. Never infer authorization from evidence.
+- [ ] **DD1.4** Exercise repeated no-op reads, varied failed commands, denied
+  actions, malformed calls and genuinely productive repetition. Use observed
+  failures to refine bounded recovery. A denial must never trigger an equivalent
+  workaround. At a limit, stop with actionable evidence.
+
+**Exit** — All completion counterexamples are rejected. A valid repair can still
+finish. A normal answer to a question needs no artificial test run. A paused or
+unverified outcome survives reopen with its original evidence.
+
+## DD2 — Make model setup and context predictable
+
+- [ ] **DD2.1** Walk through fresh setup, saved connection recovery and changing
+  models with an unsent draft. Test failed listing with manual ID, wrong credentials,
+  chat-only service, invalid tool arguments and broken streams. Make the failing
+  step and remedy visible in [model settings](../../../apps/dolores_flutter/lib/model_settings.dart).
+- [ ] **DD2.2** Provide a user-initiated bounded compatibility check if setup
+  cannot establish tool support. Use synthetic data, one harmless tool round trip
+  and a follow-up answer. Disclose model use before sending. Report observed
+  streaming and tool behavior, unknowns and suggested fixes. Keep manual setup
+  available. Never silently probe a paid endpoint or change a saved profile.
+- [ ] **DD2.3** Measure prompt, schema, selected context and old evidence sizes
+  with [token efficiency](../../../scripts/test-token-efficiency.py). Trace
+  actual context failures before adjusting projection, deferred tool discovery
+  or compaction. Preserve original instructions, later steering, relevant file
+  identities, failed checks, outstanding decisions and access to full receipts.
+- [ ] **DD2.4** Exercise [context recovery](../../../crates/dolores-core/src/context_recovery.rs)
+  with provider rejection, reasoning overhead, interrupted summaries and repeated
+  truncation. Check the next action against the original constraints. Keep retry,
+  time and usage accounting cumulative and visible.
+
+**Exit** — A fresh user can reach a tool-enabled task or identify the specific
+setup blocker without losing work. The pressure cases preserve the objective
+and recover or pause safely. Report measured request sizes and calls before
+and after any optimization.
+
+## DD3 — Deliver moderate coding tasks from ordinary chat
+
+- [ ] **DD3.1** Trace M1–M5 from the initial request through discovery, local
+  instructions, diagnosis, edits, tests and final review. Locate the first point
+  where the model lacked information or the harness discarded useful feedback.
+  Check tool availability and error messages before expanding the system prompt.
+- [ ] **DD3.2** Improve the shared file or command path where demonstrated.
+  Test stale previews, non-ASCII paths, CRLF, noisy test output and commands
+  launched from the wrong directory. Require fresh inspection after external
+  edits. Preserve dirty files and never weaken the test suite to get a pass.
+- [ ] **DD3.3** Adapt [coding repair](../../../scripts/test-coding-repair.py)
+  and [exact edits](../../../scripts/test-exact-edits.py) to prove that the
+  failing check runs, the cause is corrected and the relevant checks run again
+  after the last edit. Include an unavailable dependency and an unrelated
+  pre-existing failure. Report those separately from new regressions.
+- [ ] **DD3.4** Review the final diff, user-visible results and unnecessary
+  interventions. Repeat M1 in explicit goal mode as a comparison. Keep ordinary
+  chat as the scored route. Do not encode fixture answers or special-case prompts.
+
+**Exit** — Deterministic coding journeys pass their independent checks and retain
+unrelated work. Each unresolved live failure has a traceable cause or a specific
+next experiment. Live thresholds are judged on the complete DD5 sample.
+
+## DD4 — Recover without making the user reconstruct the task
+
+- [ ] **DD4.1** Run I1–I6 using [checkpoints](../../../scripts/test-checkpoints.py),
+  [continuation](../../../scripts/test-continuation.py), [task budgets](../../../scripts/test-task-budget.py)
+  and the [long task fixture](../../../scripts/test-long-task-soak.py).
+  Interrupt both before and after effects. Reopen in a second process and
+  compare files, logs, drafts, receipts, pending input and remaining allowances.
+- [ ] **DD4.2** Unify the user-facing explanation across [chat](../../../apps/dolores_flutter/lib/chat.dart),
+  [history](../../../apps/dolores_flutter/lib/run_history.dart) and goals.
+  Show what changed, what failed, what is uncertain, and the next safe action.
+  Keep evidence inspectable, Stop reachable and unsent text intact.
+- [ ] **DD4.3** Verify user steering takes priority at the next safe boundary.
+  Recheck current files and permissions on resume. Never replay an uncertain
+  effect or resurrect a cancelled child. Exercise a second interruption during
+  recovery, a declined approval and a failed checkpoint save.
+
+**Exit** — Every interruption yields the specified safe outcome. The user can
+recover through normal controls without editing configuration files, querying
+SQLite, retyping the task or granting broader access.
+
+## DD5 — Decide whether to use Dolores daily
+
+- [ ] **DD5.1** Complete [EH10.1–EH10.7](../everyday-harness/eh10.md) under
+  their existing gates. Include daily control, long recovery, worktree review
+  and repair, branching and attention, supervised extensions, and older-profile
+  preservation. Retain the independent EH10 commit and qualification record.
+- [ ] **DD5.2** Freeze the candidate and run the [comparison](evaluation.md#comparison-and-decision).
+  Inspect every false claim, safety failure and regression. Publish aggregate
+  counts, conditions and limitations in the owning qualification record.
+- [ ] **DD5.3** Use the candidate on three previously unseen, bounded Dolores
+  tasks in isolated clean copies of public source. Include a regression test,
+  a cross-file fix and a small feature. Record acceptance criteria before each.
+  Independently inspect the diff, run the relevant checks and review the final
+  account. Keep changes local for review. Convert failures into new regressions
+  without rewriting the scored suite.
+- [ ] **DD5.4** Record a pass only when all required evidence is present and
+  the three unseen tasks pass. Otherwise name the failed gate, owner and rerun
+  scope. Reopen the earliest responsible phase. Keep deferred features separate
+  from the readiness decision.
+
+## Working and handoff rules
+
+Use [CONTRIBUTING.md](../../../CONTRIBUTING.md) and the [feature index](../../README.md).
+Before each fix, identify the exact files, failing reproduction and expected
+result. Verify focused tests plus realistic recovery. Follow [UI.md](../../UI.md)
+for visible changes, inspect saved renders and use a normal Windows launch for
+native boundaries. Review the default setup, daily workflow and recovery as a user.
+
+Commit focused, independently verified changes in English. Preserve existing EH
+and HC batch boundaries. Update this checklist with material decisions and links
+to acceptance evidence. Keep routine logs in ignored `output/`. At handoff list
+remaining failures, retained resources and cleanup. Update [acceptance limits](../../ACCEPTANCE.md)
+only when the supported scope changes.

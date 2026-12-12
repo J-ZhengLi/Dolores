@@ -6,8 +6,15 @@ user guide/architecture, not in repeated delivery summaries here.
 
 ## Active work
 
-The [harness compatibility plan](plans/harness-compatibility/README.md) is in
-implementation. [HC00](plans/harness-compatibility/hc00.md) feasibility probes and
+Next priority is [Dolores as a dependable daily driver](plans/daily-driver/README.md).
+Start with a repeatable coding baseline in ordinary project chat. Use the
+failures to guide fixes, then qualify the integrated Windows journeys in EH10
+and measure live-model results separately. Defer new customization and broader
+plugin coverage during this work.
+
+The [harness compatibility plan](plans/harness-compatibility/README.md) retains
+its own gates. HC07 is in progress and HC08 is planned.
+[HC00](plans/harness-compatibility/hc00.md) feasibility probes and
 [HC01](plans/harness-compatibility/hc01.md) native lifecycle integration pass their
 declared gates. [HC02](plans/harness-compatibility/hc02.md) plugin bundles and
 [HC03](plans/harness-compatibility/hc03.md) DSH services pass their declared Windows
