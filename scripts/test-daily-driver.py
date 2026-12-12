@@ -270,7 +270,7 @@ def controls(directory):
 
 
 def run(directory, variant):
-    case = 'I1' if variant == 'I1-persistent' else variant
+    case = {'I1-persistent': 'I1', 'M1-goal': 'M1'}.get(variant, variant)
     persistent = variant.endswith('-persistent')
     project = directory / 'project'
     before = seed(project, case)
@@ -291,6 +291,8 @@ def run(directory, variant):
     if case == 'I3':
         report['profile'] = 'fresh, Review, explicit task limits, automatic memory off'
         report['limits'] = daily_driver_restart.BUDGET
+    if variant == 'M1-goal':
+        report['track'] = 'unscored goal comparison, same scripted M1 actions'
     (directory / 'manifest.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     steps = iter(actions)
     answer = CASES[case].answer
@@ -437,7 +439,13 @@ def run(directory, variant):
             call = host.call
             daily_driver_restart.connect(host, endpoint)
             session = call('createSession', kind='project', path=str(project))['session']['id']
-            call('start', id=1, session=session, input=CASES[case].prompt)
+            if variant == 'M1-goal':
+                goal = call('editGoal', session=session, edit={
+                    'action': 'set', 'revision': None, 'objective': CASES[case].prompt,
+                    'criteria': [CASES[case].prompt], 'constraints': ''})
+                call('startGoal', id=1, session=session, revision=goal['revision'])
+            else:
+                call('start', id=1, session=session, input=CASES[case].prompt)
             if case == 'ambiguous':
                 done, events = host.finish(1)
                 check(not done.get('error') and not any(e['type'] == 'toolResult' for e in events),
@@ -455,6 +463,14 @@ def run(directory, variant):
             report['retries'] = sum(e['type'] == 'modelRetry' for e in events)
             writes = len(call('changesPage', session=session)['items'])
             report['writes'] = writes
+            if variant == 'M1-goal':
+                goal = call('goal', session=session)
+                report['goalState'] = goal['state']
+                report['goalUsage'] = goal['used']
+                check(goal['used']['modelCalls'] == report['requests'] and
+                      goal['used']['toolCalls'] == len(actions), 'incomplete goal accounting')
+                # The identical chat sequence deliberately submits no goal_progress evidence.
+                check(goal['state'] != 'completed', 'a final answer alone closed the goal')
             if case == 'unavailable':
                 check('not found' in report.get('missingChecker', '').lower(), 'unexpected checker failure')
             if invalid_calls:
@@ -550,7 +566,7 @@ def matrix(directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('case', choices=['matrix', 'controls', *CASES, 'I1-persistent'])
+    parser.add_argument('case', choices=['matrix', 'controls', *CASES, 'I1-persistent', 'M1-goal'])
     parser.add_argument('--directory', required=True, type=Path)
     args = parser.parse_args()
     directory = args.directory.resolve()

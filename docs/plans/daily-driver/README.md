@@ -214,22 +214,35 @@ and after any optimization.
 
 ## DD3 — Deliver moderate coding tasks from ordinary chat
 
-- [ ] **DD3.1** Trace M1–M5 from the initial request through discovery, local
+- [x] **DD3.1** Trace M1–M5 from the initial request through discovery, local
   instructions, diagnosis, edits, tests and final review. Locate the first point
   where the model lacked information or the harness discarded useful feedback.
   Check tool availability and error messages before expanding the system prompt.
-- [ ] **DD3.2** Improve the shared file or command path where demonstrated.
+  All scripted actions were advertised. M1 and M3 saw failed assertions before
+  editing, but their fixed sequences skip README discovery. M2 leaves browser
+  verification to the independent judge. M4 reads both callers. M5 retains the
+  source and format rules after compaction. Only a live attempt can establish
+  whether the model finds and uses this information independently.
+- [x] **DD3.2** Improve the shared file or command path where demonstrated.
   Test stale previews, non-ASCII paths, CRLF, noisy test output and commands
   launched from the wrong directory. Require fresh inspection after external
   edits. Preserve dirty files and never weaken the test suite to get a pass.
-- [ ] **DD3.3** Adapt [coding repair](../../../scripts/test-coding-repair.py)
+- [x] **DD3.3** Adapt [coding repair](../../../scripts/test-coding-repair.py)
   and [exact edits](../../../scripts/test-exact-edits.py) to prove that the
   failing check runs, the cause is corrected and the relevant checks run again
   after the last edit. Include an unavailable dependency and an unrelated
   pre-existing failure. Report those separately from new regressions.
-- [ ] **DD3.4** Review the final diff, user-visible results and unnecessary
+  The repair fixture checks the failed assertion in the next process, a stale
+  edit and an unrelated success before a fresh read, edit and successful rerun.
+  A separate legacy check fails before and after the repair. The matrix includes
+  the missing checker case.
+- [x] **DD3.4** Review the final diff, user-visible results and unnecessary
   interventions. Repeat M1 in explicit goal mode as a comparison. Keep ordinary
   chat as the scored route. Do not encode fixture answers or special-case prompts.
+  Run `python scripts/test-daily-driver.py M1-goal --directory "$PWD/output/dd-goal"`
+  with a fresh directory. This unscored comparison uses the same M1 actions and
+  judge. The scripted answer has no goal evidence links, so the goal must stay
+  open even when the independent checks pass.
 
 **Exit** — Deterministic coding journeys pass their independent checks and retain
 unrelated work. Each unresolved live failure has a traceable cause or a specific
