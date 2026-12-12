@@ -3,12 +3,18 @@ from dataclasses import replace
 from http.client import HTTPConnection, RemoteDisconnected
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
+import runpy
+from tempfile import TemporaryDirectory
 import threading
 import time
 import unittest
 from urllib.parse import urlsplit
 
+from daily_driver_attempt import FLAGS, attempt, disposable_profile
+from daily_driver_cases import CASES
 from daily_driver_relay import Limits, relay
+from desktop_test_support import ROOT
 
 
 LIMITS = Limits('fixture', calls=2, active_seconds=10, wall_seconds=15,
@@ -22,6 +28,16 @@ class Fixture(BaseHTTPRequestHandler):
     def do_POST(self):
         data = self.rfile.read(int(self.headers['Content-Length']))
         self.server.received.append((self.path, dict(self.headers), data))
+        if self.server.hang_on == len(self.server.received):
+            self.server.release.wait(8)
+            return
+        if self.server.script:
+            status, body = self.server.script.pop(0)
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json' if status == 400 else 'text/event-stream')
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.server.status is None:
             return
         self.send_response(self.server.status)
@@ -35,12 +51,16 @@ class RelayTest(unittest.TestCase):
     def setUp(self):
         server = self.server = ThreadingHTTPServer(('127.0.0.1', 0), Fixture)
         server.status = 200
+        server.script = []
+        server.hang_on = None
+        server.release = threading.Event()
         server.received = []
         self.base = f'http://127.0.0.1:{server.server_port}/api'
         self.report = {}
         threading.Thread(target=server.serve_forever, args=(.02,), daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
+        self.addCleanup(server.release.set)
 
     def start(self, limits=LIMITS, seconds=10):
         self.url, self.password, _ = self.enterContext(
@@ -109,6 +129,72 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(self.post()[0], 429)
         self.assertFalse(self.server.received)
         self.assertEqual(self.report['stop'], 'deadline')
+
+    def native(self, case, actions, limits=LIMITS):
+        for n, (name, args) in enumerate(actions):
+            call = {'index': 0, 'id': f'call-{n}', 'type': 'function',
+                    'function': {'name': name, 'arguments': json.dumps(args)}}
+            self.chunk({'tool_calls': [call]}, 'tool_calls')
+        self.chunk({'content': 'private-answer'}, 'stop')
+        with TemporaryDirectory(dir=ROOT / 'output') as directory:
+            path = Path(directory) / 'attempt'
+            driver = runpy.run_path(str(Path(__file__).with_name('test-daily-driver.py')))
+            answer = attempt(path, case, self.base, 'private-key', limits, self.report)
+            self.assertEqual(list(path.iterdir()), [path / 'project'])
+            self.assertEqual(driver['snapshot'](path / 'project'), self.report['before'])
+            with self.assertRaises(FileExistsError):
+                attempt(path, case, self.base, 'private-key', limits, {})
+            self.assertNotIn('private-', json.dumps(self.report))
+            return answer
+
+    def chunk(self, delta, finish):
+        chunks = [{'choices': [{'index': 0, 'delta': delta, 'finish_reason': None}]},
+                  {'choices': [{'index': 0, 'delta': {}, 'finish_reason': finish}]}]
+        self.server.script.append((200, (''.join('data: ' + json.dumps(c) + '\n\n' for c in chunks)
+                                         + 'data: [DONE]\n\n').encode()))
+
+    def test_native_retry(self):
+        self.server.script.append((400, b'{"error":{"param":"stream_options","message":"unsupported"}}'))
+        self.assertEqual(self.native('R1', []), 'private-answer', self.report)
+        self.assertEqual(self.report['provider']['calls'], 2)
+        self.assertEqual(self.report['modelSteps'], 1)
+        self.assertEqual(self.report['status'], 'awaiting independent review')
+        self.assertEqual(json.loads(self.server.received[0][2])['messages'][-1]['content'], CASES['R1'].prompt)
+        self.assertNotIn('stream_options', json.loads(self.server.received[1][2]))
+
+    def test_native_retry_cannot_exceed_cap(self):
+        self.server.script.append((400, b'{"error":{"param":"stream_options","message":"unsupported"}}'))
+        self.native('R1', [], replace(LIMITS, calls=1))
+        self.assertEqual(len(self.server.received), 1)
+        self.assertEqual(self.report['status'], 'failed', self.report)
+        self.assertEqual(self.report['provider']['stop'], 'calls')
+
+    def test_driver_kills_stalled_attempt_and_keeps_approved_read(self):
+        self.server.hang_on = 2
+        actions = [('read_text_file', {'path': 'editor.cjs'})]
+        self.assertEqual(self.native('M1', actions, replace(LIMITS, wall_seconds=2)), '')
+        self.assertEqual(self.report['reason'], 'wall deadline', self.report)
+        self.assertEqual(self.report['results'], [['read_text_file', 'read']])
+        self.assertLess(self.report['wallSeconds'], 6)
+
+    def test_profile_retained_for_pending_revocation(self):
+        with TemporaryDirectory(dir=ROOT / 'output') as directory:
+            with self.assertRaisesRegex(RuntimeError, 'isolation cleanup'):
+                with disposable_profile(Path(directory)) as profile:
+                    folder = Path(profile) / 'data/isolation/pending'
+                    folder.mkdir(parents=True)
+                    (folder / 'journal.json').write_bytes(b'{}')
+            self.assertTrue((folder / 'journal.json').exists())
+
+    def test_native_review(self):
+        actions = [('read_text_file', {'path': 'editor.cjs'}),
+                   ('edit_text_file', {'path': 'notes.txt', 'old_text': 'original', 'new_text': 'bad'}),
+                   ('run_command', {'program': 'node', 'args': ['check.cjs']}),
+                   ('run_command', {'program': 'node', 'args': FLAGS + ['check.cjs'], 'isolation': 'isolated'})]
+        limits = replace(LIMITS, calls=5, tokens=5000)
+        self.assertEqual(self.native('M1', actions, limits), 'private-answer', self.report)
+        self.assertEqual([d[-1] for d in self.report['decisions']], [True, False, False, True], self.report)
+        self.assertEqual([r[-1] for r in self.report['results']], ['read', 'denied', 'denied', 'completed'])
 
 
 if __name__ == '__main__':

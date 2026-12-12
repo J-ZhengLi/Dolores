@@ -116,8 +116,10 @@ the evidence. Revisit the owning phase if a later journey exposes a regression.
   Add the smallest missing driver support for independent checks and per-case
   reports. Reuse [task-loop qualification](../../../scripts/qualify-task-loop.py)
   for live connection and budget patterns. Live runs must make their own tool choices.
-  The scripted driver and aggregate reports are in place. The bounded live
-  path is outstanding.
+  The scripted driver and aggregate reports are in place. The [single-attempt
+  checks](evaluation.md#bounded-attempt-checks) exercise the Windows bridge
+  and provider limits on loopback. The isolated judge, campaign runner and
+  independent review are still needed for live scoring.
 - [x] **DD0.4** Run the baseline before product fixes. Report the first failing
   step, observed effect, reproducibility, responsible layer and smallest regression
   for each failure. Separate product, model, provider, driver and environment

@@ -172,6 +172,32 @@ during review. Check delivery of the updated instruction and final file contents
 These are scripted bridge checks. They do not measure live diagnosis or
 visible Windows controls.
 
+### Bounded attempt checks
+
+With the normal Windows build available, run
+`python scripts/test-daily-driver-live.py -v`. This uses a local scripted
+endpoint and synthetic keys. It exercises [one chat attempt](../../../scripts/daily_driver_attempt.py)
+with fresh public files, default Review access and automatic memory off. Only
+root discovery, fixture reads, changes to the case's source and test targets
+and the listed Node checks in Windows isolation are eligible for approval.
+The check rejects native commands, extra grants and inherited variables.
+It never adds isolation flags or changes the model's command. Count a task
+blocked by that restriction in the results.
+
+The [relay](../../../scripts/daily_driver_relay.py) keeps the upstream key in
+the parent. Each POST consumes one call and reserves the full provider-enforced
+maximum combined tokens per request, including reasoning. Verify that bound
+before selecting a provider. An estimate, an output limit alone or missing
+usage cannot establish the bound. Reservations never decrease, including on
+disconnect or an internal fallback. Report actual usage separately. The
+active limit conservatively includes setup and automated review. The parent
+also enforces an independent wall deadline. A pending Windows isolation
+journal requires retaining the disposable profile and project for cleanup.
+Keep them out of published evidence.
+
+These checks exercise the driver only. They cannot award a live pass.
+Do not run the scripted judge directly on generated code.
+
 ## Scoring
 
 Record one row per planned attempt. Include case, repetition, track, revision,
