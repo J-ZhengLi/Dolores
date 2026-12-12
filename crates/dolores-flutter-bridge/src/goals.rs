@@ -94,13 +94,7 @@ impl ProgressTool {
         let mut receipts = vec![];
         for run in &g.runs {
             for e in b.store.run_events(&b.session, run)? {
-                if e.kind == "toolResult"
-                    && e.data["returned"] == true
-                    && !matches!(
-                        e.data["name"].as_str(),
-                        Some("inspect_goal" | "goal_progress")
-                    )
-                {
+                if e.is_goal_evidence() {
                     receipts.push(json!({"run":run,"sequence":e.sequence,"name":e.data["name"],"target":e.data["target"]}));
                 }
             }
@@ -119,13 +113,7 @@ pub(super) fn made_progress(b: &Binding) -> Result<bool, String> {
     let mut current = vec![];
     for run in &g.runs {
         for e in b.store.run_events(&b.session, run)? {
-            if e.kind == "toolResult"
-                && e.data["returned"] == true
-                && !matches!(
-                    e.data["name"].as_str(),
-                    Some("inspect_goal" | "goal_progress")
-                )
-            {
+            if e.is_goal_evidence() {
                 let signature =
                     json!([e.data["name"], e.data["target"], e.data["content"]]).to_string();
                 if run == &b.run {

@@ -138,7 +138,7 @@ live baseline stays open while deterministic repairs proceed.
 
 ## DD1 — Make completion claims trustworthy
 
-- [ ] **DD1.1** Reproduce the mismatch between [command classification](../../../crates/dolores-core/src/command_outcome.rs)
+- [x] **DD1.1** Reproduce the mismatch between [command classification](../../../crates/dolores-core/src/command_outcome.rs)
   and [goal evidence](../../../crates/dolores-store-sqlite/src/goals.rs).
   Cover zero exit with lost capture, retained full logs, failed cleanup, running
   sessions, malformed receipts, unrelated successes and an exact successful rerun.

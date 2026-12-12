@@ -70,6 +70,81 @@ fn evidence(s: &SqliteStore, id: &str) -> GoalEvidence {
     }
 }
 #[test]
+fn only_complete_command_receipts_can_evidence_a_goal() {
+    use serde_json::json;
+    let mut mismatches = vec![];
+    for (name, content, expected) in [
+        (
+            "run_command",
+            json!({"reason":"completed","exitCode":0,"truncated":true}),
+            false,
+        ),
+        (
+            "run_command",
+            json!({"reason":"completed","exitCode":0,"truncated":true,"outputRetained":true}),
+            true,
+        ),
+        (
+            "run_command",
+            json!({"reason":"completed","exitCode":0,"truncated":false,"cleanupComplete":false}),
+            false,
+        ),
+        (
+            "run_command",
+            json!({"reason":"completed","exitCode":0,"truncated":false,"outputError":true}),
+            false,
+        ),
+        (
+            "command_session",
+            json!({"session":{"state":"running","cleanupComplete":false}}),
+            false,
+        ),
+        (
+            "command_session",
+            json!({"session":{"state":"completed","cleanupComplete":true,"exitCode":1,"truncated":false}}),
+            false,
+        ),
+        ("command_session", json!({"sessions":[]}), false),
+        (
+            "command_session",
+            json!({"session":{"state":"completed","cleanupComplete":true,"exitCode":0,"truncated":false}}),
+            true,
+        ),
+    ] {
+        let s = store();
+        let g = s.edit_goal("chat", &set(), TaskBudget::default()).unwrap();
+        let id = "11111111-1111-4111-8111-111111111111";
+        run(&s, id);
+        s.claim_goal("chat", &g.id, g.revision, id).unwrap();
+        let mut receipt = evidence(&s, id);
+        receipt.sequence = s
+            .append_run_event(
+                id,
+                receipt.sequence,
+                None,
+                "toolResult",
+                &json!({"name":name,"returned":true,"content":content.to_string()}),
+            )
+            .unwrap();
+        let mut steps = g.steps;
+        steps[0].done = true;
+        steps[0].evidence = vec![receipt];
+        let progress = GoalProgress {
+            revision: 0,
+            steps,
+            complete: true,
+            blocked: false,
+            note: String::new(),
+        };
+        let accepted = s.progress_goal("chat", &g.id, id, &progress).is_ok();
+        if accepted != expected {
+            mismatches.push((name, content, accepted));
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+}
+
+#[test]
 fn explicit_goal_criteria_receipts_and_normal_finish_are_required() {
     let s = store();
     assert!(s.goal("chat").unwrap().is_none());

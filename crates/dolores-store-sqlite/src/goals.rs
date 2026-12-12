@@ -291,29 +291,8 @@ impl SqliteStore {
                     .ok_or(
                         "Successful tool receipt is missing. Inspect the goal's retained receipts.",
                     )?;
-                if event.kind != "toolResult" {
-                    return Err("Evidence must reference a successful tool result.".into());
-                }
-                let value = event.data;
-                if value["name"] == "run_command" {
-                    let command: serde_json::Value = serde_json::from_str(
-                        value["content"].as_str().unwrap_or(""),
-                    )
-                    .map_err(|_| "Command evidence is malformed. Verify with a fresh check.")?;
-                    if command["exitCode"] != 0 || command["reason"] != "completed" {
-                        return Err(
-                            "A failed or incomplete command cannot verify a completed criterion."
-                                .into(),
-                        );
-                    }
-                }
-                if value["returned"] != true
-                    || matches!(
-                        value["name"].as_str(),
-                        Some("goal_progress" | "inspect_goal")
-                    )
-                {
-                    return Err("Completion needs successful work/verification receipts, not progress narration.".into());
+                if !event.is_goal_evidence() {
+                    return Err("Use inspect_goal to select a successful work or verification receipt. Check command exit, output capture and cleanup before claiming success.".into());
                 }
             }
         }

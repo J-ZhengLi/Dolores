@@ -17,6 +17,24 @@ pub struct GoalEvidence {
     pub run: String,
     pub sequence: u32,
 }
+
+impl crate::RunEvent {
+    pub fn is_goal_evidence(&self) -> bool {
+        if self.kind != "toolResult" || self.data["returned"] != true {
+            return false;
+        }
+        match self.data["name"].as_str() {
+            None | Some("" | "inspect_goal" | "goal_progress") => false,
+            Some("run_command" | "command_session") => {
+                self.data["content"].as_str().is_some_and(|text| {
+                    crate::CommandOutcome::from_content(text) == crate::CommandOutcome::Succeeded
+                })
+            }
+            Some(_) => true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GoalStep {

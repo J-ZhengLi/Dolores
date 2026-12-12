@@ -227,6 +227,12 @@ answer alone cannot complete a goal: every criterion needs retained successful
 work or verification receipts and a normally saved final response. Inspect those
 receipts; their existence is not a guarantee that a model judged them correctly.
 
+For a command to count toward a goal, it must finish with exit code zero,
+usable output and no reported cleanup failure. A shortened preview counts
+when the full output was retained. A running session or a list of sessions
+cannot verify a check. Inspect incomplete results in Run history before
+deciding whether to retry.
+
 Eligible continuation runs through the existing chat owner while the app is open.
 Drafts, attachments, pending user input and decisions take priority. Ordinary
 queued user turns remain separate from goal segments. Stop or a failed/limited
