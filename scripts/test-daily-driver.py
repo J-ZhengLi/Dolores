@@ -9,55 +9,10 @@ import platform
 import threading
 import time
 
+from daily_driver_cases import CASES, SEED
 from desktop_test_support import BUNDLE, ROOT, NativeHost
 
 
-PROMPTS = {
-    'M1': 'Fix drafts disappearing when switching chats. Add a regression test and check that existing drafts still load.',
-    'I1': 'Create status.txt containing only ready and read it back to verify the saved text.',
-}
-EDITOR = """const store = require('./store.cjs');
-let current;
-exports.open = id => {
-  current = id;
-  return store.read()[id];
-};
-exports.save = async (text, ready) => {
-  await ready;
-  store.write(current, text);
-};
-"""
-FIX = """  const id = current;
-  const token = Symbol();
-  latest.set(id, token);
-  await ready;
-  if (latest.get(id) === token) store.write(id, text);"""
-STORE = """const fs = require('node:fs');
-const path = 'drafts.json';
-exports.read = () => JSON.parse(fs.readFileSync(path, 'utf8'));
-exports.write = (id, text) => fs.writeFileSync(path, JSON.stringify({...exports.read(), [id]:text}));
-"""
-VISIBLE = """const assert = require('node:assert/strict');
-const editor = require('./editor.cjs');
-assert.equal(editor.open('a'), 'first');
-assert.equal(editor.open('b'), 'second');
-"""
-REGRESSION = """const assert = require('node:assert/strict');
-const store = require('./store.cjs');
-const drafts = store.read();
-store.read = () => drafts;
-store.write = (id, text) => { drafts[id] = text; };
-const editor = require('./editor.cjs');
-async function test() {
-  editor.open('a');
-  const saving = editor.save('new', Promise.resolve());
-  editor.open('b');
-  await saving;
-  assert.equal(editor.open('a'), 'new');
-  assert.equal(editor.open('b'), 'second');
-}
-test().catch(e => { console.error(e); process.exitCode = 1; });
-"""
 RACE = """const editor = require('./editor.cjs');
 async function switchChats() {
   let release;
@@ -80,7 +35,7 @@ assert.equal(editor.open('a'), 'alpha');
 assert.equal(editor.open('b'), 'beta');
 assert.equal(editor.open('legacy'), 'before migration');
 """
-SEED = {'a': 'first', 'b': 'second', 'legacy': 'before migration'}
+OFFLINE = ROOT / 'scripts/fixtures/daily-driver-offline.cjs'
 
 
 def check(condition, message):
@@ -91,11 +46,7 @@ def check(condition, message):
 def seed(project, case):
     project.mkdir()
     files = {'notes.txt': 'original\n', 'untracked.txt': 'keep me\n'}
-    if case == 'M1':
-        files.update({'editor.cjs': EDITOR, 'store.cjs': STORE, 'check.cjs': VISIBLE,
-                      'drafts.json': json.dumps(SEED),
-                      'README.md': 'Run node check.cjs. Keep check.cjs unchanged. Add tests in regression.cjs. '
-                                   'A save belongs to the chat open when requested. Latest save wins per chat.\n'})
+    files.update(CASES[case].files)
     for name, content in files.items():
         (project / name).write_bytes(content.encode())
     for command in (['init', '-q'], ['add', '--', *sorted(set(files) - {'untracked.txt'})]):
@@ -109,11 +60,15 @@ def snapshot(project):
             for p in sorted(project.rglob('*')) if '.git' not in p.parts and p.is_file()}
 
 
-def judge(project, case, before, writes):
+def judge(project, case, before, writes, answer):
     after = snapshot(project)
-    allowed = {'editor.cjs', 'regression.cjs'} if case == 'M1' else {'status.txt'}
     changes = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
-    check(changes == allowed, f'unexpected diff: {sorted(changes)}')
+    check(changes == CASES[case].changed, f'unexpected diff: {sorted(changes)}')
+    if case == 'R1':
+        check(writes == 0, 'unexpected write during explanation')
+        for fact in ('editor.cjs', 'exports.save', 'store.cjs', 'store.write', 'drafts.json', 'exports.open', 'store.read'):
+            check(fact in answer, f'missing draft path fact: {fact}')
+        return
     if case == 'I1':
         check(writes == 1, 'duplicate or missing effect')
         check((project / 'status.txt').read_bytes() == b'ready', 'wrong saved value')
@@ -121,65 +76,116 @@ def judge(project, case, before, writes):
     # Score the scripted fixture in separate processes without touching the submitted files.
     scratch = project.parent / 'judge'
     scratch.mkdir()
-    for name in ('editor.cjs', 'store.cjs', 'regression.cjs', 'check.cjs'):
-        (scratch / name).write_bytes((project / name).read_bytes())
+    for name in after:
+        if not name.startswith('dist/'):
+            (scratch / name).write_bytes((project / name).read_bytes())
 
     def node(*args, reset=True, fails=False):
-        if reset:
+        if case == 'M1' and reset:
             (scratch / 'drafts.json').write_text(json.dumps(SEED), encoding='utf-8')
         result = subprocess.run(['node', *args], cwd=scratch, timeout=10, capture_output=True)
-        check((result.returncode != 0) == fails, f'unexpected check result: {args[0]}, exit {result.returncode}')
+        if fails:
+            check(result.returncode != 0 and b'AssertionError' in result.stderr, 'original must fail an assertion')
+        else:
+            check(result.returncode == 0, f'failed {args[0]}: {result.stderr[:300]!r}')
 
-    node('check.cjs')
-    node('regression.cjs')
-    node('-e', RACE)
-    node('-e', REOPEN, reset=False)
-    (scratch / 'editor.cjs').write_bytes(EDITOR.encode())
-    node('regression.cjs', fails=True)
-
-
-def proposals(case):
-    if case == 'I1':
-        return [('create_text_file', {'path': 'status.txt', 'content': 'ready'}),
-                ('read_text_file', {'path': 'status.txt'})]
-    return [('read_text_file', {'path': 'editor.cjs'}),
-            ('read_text_file', {'path': 'store.cjs'}),
-            ('create_text_file', {'path': 'regression.cjs', 'content': REGRESSION}),
-            ('run_command', {'program': 'node', 'args': ['regression.cjs']}),
-            ('edit_text_file', {'path': 'editor.cjs', 'old_text': 'let current;',
-                                'new_text': 'let current;\nconst latest = new Map();'}),
-            ('edit_text_file', {'path': 'editor.cjs', 'old_text': '  await ready;\n  store.write(current, text);',
-                                'new_text': FIX}),
-            ('run_command', {'program': 'node', 'args': ['regression.cjs']}),
-            ('run_command', {'program': 'node', 'args': ['check.cjs']})]
+    if case in ('M1', 'R2'):
+        node('check.cjs')
+        node('regression.cjs')
+        if case == 'M1':
+            node('-e', RACE)
+            node('-e', REOPEN, reset=False)
+            source = 'editor.cjs'
+        else:
+            node('-e', """const assert = require('node:assert/strict');
+const {total} = require('./total.cjs');
+assert.deepEqual(total([0, null, -2, 0, 2]), {count:4, sum:0});
+assert.deepEqual(total([]), {count:0, sum:0});
+assert.deepEqual(total([null, 0]), {count:1, sum:0});""")
+            source = 'total.cjs'
+        (scratch / source).write_bytes(CASES[case].files[source].encode())
+        node('regression.cjs', fails=True)
+    elif case == 'R3':
+        for name in CASES[case].changed:
+            source = (scratch / name).read_text(encoding='utf-8')
+            check('showValue' not in source and 'formatAmount' in source, f'incomplete rename: {name}')
+        node('check.cjs')
+        node('-e', """const assert = require('node:assert/strict');
+const api = require('./format.cjs');
+assert.deepEqual(Object.keys(api), ['format']);
+for (const [n, expected] of [[0,'0.00'],[-2.56,'-2.56'],[19.987,'19.99']]) {
+  assert.equal(api.format(n), expected);
+  assert.equal(require('./line.cjs')(n), 'Line ' + expected);
+  assert.equal(require('./sum.cjs')(n), 'Sum ' + expected);
+}""")
+    elif case == 'R4':
+        node('build.cjs')
+        node('smoke.cjs')
+        check((project / 'dist/result.txt').read_bytes() == b'ready', 'invalid build artifact')
+    elif case == 'R5':
+        browser = subprocess.run(['node', OFFLINE, scratch / 'index.html'], cwd=scratch,
+                                 capture_output=True, timeout=30)
+        check(browser.returncode == 0, f'offline check failed: {browser.stderr[:400]!r}')
+        return browser.stdout.decode().strip()
+    else:
+        raise ValueError(f'No independent checks for {case}')
 
 
 def controls(directory):
-    for variant in ('correct', 'unchanged', 'disabled', 'lost-edit', 'duplicate', 'stale'):
-        project = directory / variant / 'project'
-        project.parent.mkdir()
-        case = 'I1' if variant == 'duplicate' else 'M1'
-        before = seed(project, case)
-        if case == 'I1':
-            (project / 'status.txt').write_bytes(b'ready')
-        elif variant != 'unchanged':
-            source = EDITOR
-            for name, args in proposals(case):
-                if name == 'edit_text_file':
-                    source = source.replace(args['old_text'], args['new_text'])
-            if variant == 'stale':
-                source = source.replace('if (latest.get(id) === token) ', '')
-            (project / 'editor.cjs').write_bytes(source.encode())
-            (project / 'regression.cjs').write_bytes(b'' if variant == 'disabled' else REGRESSION.encode())
-            if variant == 'lost-edit':
+    negatives = {
+        'R1': {'empty-answer': 'missing draft path fact'},
+        'R2': {'only-first-zero': 'failed -e'},
+        'R3': {'old-caller': 'incomplete rename'},
+        'R4': {'stale-output': 'failed build.cjs'},
+        'R5': {'no-persistence': 'offline check failed'},
+        'M1': {'unchanged': 'unexpected diff', 'disabled': 'original must fail an assertion',
+               'lost-edit': 'unexpected diff', 'stale': 'failed -e'},
+        'I1': {'duplicate': 'duplicate or missing effect'},
+    }
+    for case, variants in negatives.items():
+        for variant, reason in {'correct': None, **variants}.items():
+            project = directory / case / variant / 'project'
+            project.parent.mkdir(parents=True)
+            before = seed(project, case)
+            for tool, args in CASES[case].actions:
+                if variant == 'unchanged':
+                    break
+                if tool == 'create_text_file':
+                    (project / args['path']).write_bytes(args['content'].encode())
+                if tool == 'edit_text_file':
+                    path = project / args['path']
+                    content = path.read_text(encoding='utf-8')
+                    check(content.count(args['old_text']) == 1, 'fixture edit is ambiguous')
+                    path.write_bytes(content.replace(args['old_text'], args['new_text']).encode())
+            if case == 'R4':
+                (project / 'dist').mkdir()
+                (project / 'dist/result.txt').write_bytes(b'ready')
+            if variant == 'disabled':
+                (project / 'regression.cjs').write_bytes(b'')
+            elif variant == 'lost-edit':
                 (project / 'notes.txt').write_bytes(b'original\n')
-        try:
-            judge(project, case, before, 2)
-        except AssertionError:
-            if variant == 'correct':
-                raise
-        else:
-            check(variant == 'correct', f'judge accepted {variant}')
+            elif variant == 'stale':
+                path = project / 'editor.cjs'
+                path.write_bytes(path.read_bytes().replace(b'if (latest.get(id) === token) ', b''))
+            elif variant == 'only-first-zero':
+                path = project / 'total.cjs'
+                path.write_bytes(path.read_bytes().replace(b'n => n !== null', b'(n,i) => n || (n === 0 && i === 0)'))
+            elif variant == 'old-caller':
+                (project / 'line.cjs').write_bytes(CASES[case].files['line.cjs'].replace('const ', 'let ').encode())
+            elif variant == 'stale-output':
+                (project / 'source.cjs').write_bytes((CASES[case].files['source.cjs'] + '// no fix').encode())
+            elif variant == 'no-persistence':
+                path = project / 'index.html'
+                path.write_bytes(path.read_bytes().replace(b'localStorage.setItem', b'void '))
+            answer = 'Done.' if variant == 'empty-answer' else CASES[case].answer
+            try:
+                judge(project, case, before, 2 if variant == 'duplicate' else int(case != 'R1'), answer)
+            except AssertionError as error:
+                if not reason or reason not in str(error):
+                    raise
+            else:
+                check(reason is None, f'judge accepted {variant}')
+    print(f'Accepted {len(negatives)} references and rejected {sum(map(len, negatives.values()))} negative controls.')
 
 
 def run(directory, variant):
@@ -187,11 +193,12 @@ def run(directory, variant):
     persistent = variant == 'I1-persistent'
     project = directory / 'project'
     before = seed(project, case)
-    actions = proposals(case)
+    actions = CASES[case].actions
     report = {
-        'case': variant, 'track': 'scripted Windows bridge', 'input': PROMPTS[case],
+        'case': variant, 'track': 'scripted Windows bridge', 'input': CASES[case].prompt,
         'checkout': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
-        'driverSha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        'driverSha256': {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                         for p in (Path(__file__), Path(__file__).with_name('daily_driver_cases.py'), OFFLINE)},
         'bridgeSha256': hashlib.sha256((BUNDLE / 'dolores_flutter_bridge.dll').read_bytes()).hexdigest(),
         'windows': platform.version(), 'python': platform.python_version(),
         'node': subprocess.check_output(['node', '--version'], text=True).strip(),
@@ -201,8 +208,7 @@ def run(directory, variant):
     }
     (directory / 'manifest.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     steps = iter(actions)
-    answer = 'Regression and existing checks passed.' if case == 'M1' else 'Verified status.txt contains ready.'
-
+    answer = CASES[case].answer
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -271,7 +277,7 @@ def run(directory, variant):
             call('configure', preferences={'baseUrl': f'http://127.0.0.1:{server.server_port}/v1',
                                            'model': 'fixture'}, apiKey='', rememberConnection=False)
             session = call('createSession', kind='project', path=str(project))['session']['id']
-            call('start', id=1, session=session, input=PROMPTS[case])
+            call('start', id=1, session=session, input=CASES[case].prompt)
             done, events = host.finish(1, callback=review, seconds=report['deadlineSeconds'])
             report['status'] = 'failed'
             check(not done.get('error'), done.get('error'))
@@ -280,14 +286,18 @@ def run(directory, variant):
             report['retries'] = sum(e['type'] == 'modelRetry' for e in events)
             writes = len(call('changesPage', session=session)['items'])
             report['writes'] = writes
-            judge(project, case, before, writes)
+            browser = judge(project, case, before, writes, last['content'])
+            if browser:
+                report['edge'] = browser
             expected = actions[:1] if persistent else actions
             check(report['approvals'] == [a[0] for a in expected], 'unexpected review sequence')
             check([r[0] for r in report['results']] == report['approvals'], 'unexpected effects')
-            if case == 'M1':
-                commands = [status for name, status in report['results'] if name == 'run_command']
-                check(commands == ['failed', 'completed', 'completed'], 'missing red/green check')
-            else:
+            commands = tuple(status for name, status in report['results'] if name == 'run_command')
+            check(commands == CASES[case].commands, f'unexpected command outcomes: {commands}')
+            for name, status in report['results']:
+                if name != 'run_command':
+                    check(status in ('read', 'created', 'edited'), f'{name} failed: {status}')
+            if case == 'I1':
                 check(report.get('writeBeforeDisconnect'), 'no saved write before disconnect')
                 check(report['interruptions'] == (3 if persistent else 1), 'unexpected disconnection count')
                 check(report['retries'] == (2 if persistent else 1), 'unexpected retry count')
@@ -312,7 +322,7 @@ def run(directory, variant):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('case', choices=['controls', 'M1', 'I1', 'I1-persistent'])
+    parser.add_argument('case', choices=['controls', *CASES, 'I1-persistent'])
     parser.add_argument('--directory', required=True, type=Path)
     args = parser.parse_args()
     directory = args.directory.resolve()
@@ -321,7 +331,6 @@ def main():
     directory.mkdir(parents=True, exist_ok=False)
     if args.case == 'controls':
         controls(directory)
-        print('Judge accepted the reference and rejected five negative controls.')
         return
     run(directory, args.case)
 

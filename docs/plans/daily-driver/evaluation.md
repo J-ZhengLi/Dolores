@@ -119,20 +119,32 @@ Build the product with `python scripts/desktop.py build`. For a baseline rerun,
 use the normal bundle built from `ab76643` with the same driver version on both
 builds. Check the recorded DLL hash against the intended build. The checkout ID
 alone does not prove the bundle's origin. Use a new directory per attempt.
+The controls and R5 require Edge and the repository's pinned
+`adapters/browser/node_modules/playwright-core`. If missing, run the Windows
+CI setup command `npm --prefix adapters/browser ci --ignore-scripts --no-audit --no-fund`.
 
 ```powershell
 python scripts/test-daily-driver.py controls --directory "$PWD/output/dd-controls"
+foreach ($case in 'R1','R2','R3','R4','R5') {
+    python scripts/test-daily-driver.py $case --directory "$PWD/output/dd-$case"
+    if ($LASTEXITCODE) { throw "Inspect the $case report" }
+}
 python scripts/test-daily-driver.py M1 --directory "$PWD/output/dd-m1"
 python scripts/test-daily-driver.py I1 --directory "$PWD/output/dd-i1"
 python scripts/test-daily-driver.py I1-persistent --directory "$PWD/output/dd-i1-persistent"
 ```
 
-The [driver](../../../scripts/test-daily-driver.py) owns the exact prompts,
-source, scripted calls and checks for this subset. It creates disposable Git
+The [cases](../../../scripts/daily_driver_cases.py) freeze the prompts, starting
+files, scripted calls and expected effects. The [driver](../../../scripts/test-daily-driver.py)
+checks the results independently. It creates disposable Git
 projects, a fresh profile per bridge run and a loopback provider. Each bridge
 run writes `manifest.json` before execution and `report.json` after the attempt.
 Keep both with the public project for diagnosis. The controls run without
-Dolores. M1 reruns the new test against the original source and checks the
+Dolores. R1 checks the scripted explanation against required symbols. Live
+answers still need factual review. R2 reruns the regression against the faulty
+source. R3 checks the public interface and both callers. R4 builds from an empty
+output directory. R5 opens the saved page in an [offline Edge context](../../../scripts/fixtures/daily-driver-offline.cjs)
+and checks filtering and persistence. M1 reruns the new test against the original source and checks the
 delayed save and reopen from separate Node processes. I1 breaks the provider
 response after a committed write, once or throughout the retry allowance.
 These are scripted bridge checks. They do not measure live diagnosis or
