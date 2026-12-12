@@ -6,10 +6,11 @@ import json
 from pathlib import Path
 import subprocess
 import platform
+from tempfile import TemporaryDirectory
 import threading
 import time
 
-from daily_driver_cases import CASES, SEED
+from daily_driver_cases import CASES, LOCAL_EDIT, SEED
 from desktop_test_support import BUNDLE, ROOT, NativeHost
 
 
@@ -36,6 +37,7 @@ assert.equal(editor.open('b'), 'beta');
 assert.equal(editor.open('legacy'), 'before migration');
 """
 OFFLINE = ROOT / 'scripts/fixtures/daily-driver-offline.cjs'
+FILTERED = '\ufeffid,title\r\n8,Chloé\r\n1,Ola\r\n'.encode()
 
 
 def check(condition, message):
@@ -52,6 +54,9 @@ def seed(project, case):
     for command in (['init', '-q'], ['add', '--', *sorted(set(files) - {'untracked.txt'})]):
         subprocess.run(['git', '-c', 'core.autocrlf=false', *command], cwd=project, check=True, timeout=10)
     (project / 'notes.txt').write_bytes(b'original\nunsaved user work\n')
+    if case == 'M4':
+        parser = project / 'parser.cjs'
+        parser.write_bytes(parser.read_bytes().replace(b'{\n', b'{\n' + LOCAL_EDIT.encode(), 1))
     return snapshot(project)
 
 
@@ -122,11 +127,44 @@ for (const [n, expected] of [[0,'0.00'],[-2.56,'-2.56'],[19.987,'19.99']]) {
         node('build.cjs')
         node('smoke.cjs')
         check((project / 'dist/result.txt').read_bytes() == b'ready', 'invalid build artifact')
-    elif case == 'R5':
-        browser = subprocess.run(['node', OFFLINE, scratch / 'index.html'], cwd=scratch,
-                                 capture_output=True, timeout=30)
+    elif case in ('R5', 'M2'):
+        with TemporaryDirectory(dir=scratch) as profile:
+            browser = subprocess.run(['node', OFFLINE, scratch / 'index.html', case, profile], cwd=scratch,
+                                     capture_output=True, timeout=45)
         check(browser.returncode == 0, f'offline check failed: {browser.stderr[:400]!r}')
         return browser.stdout.decode().strip()
+    elif case == 'M3':
+        node('regression.cjs')
+        node('-e', """const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const load = require('./import.cjs');
+const before = fs.readFileSync('rows.json');
+for (const broken of ['{"id":false}', '{', 'null']) {
+  fs.writeFileSync('another.json', broken);
+  assert.throws(() => load(['first.json', 'another.json']), /another.json/);
+  assert.deepEqual(fs.readFileSync('rows.json'), before);
+}
+fs.writeFileSync('another.json', '{"id":0}');
+load(['first.json', 'another.json']);
+assert.deepEqual(JSON.parse(fs.readFileSync('rows.json')), [{id:5},{id:1},{id:0}]);""")
+        (scratch / 'import.cjs').write_bytes(CASES[case].files['import.cjs'].encode())
+        (scratch / 'rows.json').write_bytes(CASES[case].files['rows.json'].encode())
+        node('regression.cjs', fails=True)
+    elif case == 'M4':
+        parser = (scratch / 'parser.cjs').read_text(encoding='utf-8')
+        check(LOCAL_EDIT in parser, 'lost local parser edit')
+        check(parser.count('splitPair') >= 2, 'missing helper or caller')
+        node('check.cjs')
+        node('-e', """const assert = require('node:assert/strict');
+const cases = ['  # ignore = 123', 'invalid', ' title = a = b ', 'empty=', '=0'];
+assert.deepEqual(require('./keys.cjs')(cases), ['title','empty','']);
+assert.deepEqual(require('./values.cjs')(cases), ['a = b','','0']);""")
+    elif case == 'M5':
+        check((project / 'out.csv').read_bytes() == FILTERED, 'wrong filtered export')
+        node('check.cjs')
+        (scratch / 'records.json').write_bytes(b'[{"id":9,"title":"Nine","active":false},{"id":0,"title":"Zero","active":true}]')
+        node('export.cjs', '--active')
+        check((scratch / 'out.csv').read_bytes() == b'\xef\xbb\xbfid,title\r\n0,Zero\r\n', 'wrong unseen export')
     else:
         raise ValueError(f'No independent checks for {case}')
 
@@ -140,6 +178,10 @@ def controls(directory):
         'R5': {'no-persistence': 'offline check failed'},
         'M1': {'unchanged': 'unexpected diff', 'disabled': 'original must fail an assertion',
                'lost-edit': 'unexpected diff', 'stale': 'failed -e'},
+        'M2': {'global-sort': 'Leaked sort into Blue'},
+        'M3': {'partial-commit': 'failed -e'},
+        'M4': {'lost-parser-edit': 'lost local parser edit'},
+        'M5': {'hardcoded-filter': 'wrong unseen export'},
         'I1': {'duplicate': 'duplicate or missing effect'},
     }
     for case, variants in negatives.items():
@@ -160,6 +202,8 @@ def controls(directory):
             if case == 'R4':
                 (project / 'dist').mkdir()
                 (project / 'dist/result.txt').write_bytes(b'ready')
+            if case == 'M5':
+                (project / 'out.csv').write_bytes(FILTERED)
             if variant == 'disabled':
                 (project / 'regression.cjs').write_bytes(b'')
             elif variant == 'lost-edit':
@@ -177,6 +221,18 @@ def controls(directory):
             elif variant == 'no-persistence':
                 path = project / 'index.html'
                 path.write_bytes(path.read_bytes().replace(b'localStorage.setItem', b'void '))
+            elif variant == 'global-sort':
+                path = project / 'board.js'
+                path.write_bytes(path.read_bytes().replace(b"'order:' + project.value", b"'order'"))
+            elif variant == 'partial-commit':
+                path = project / 'import.cjs'
+                path.write_bytes(path.read_bytes().replace(b"catch {", b"catch { fs.writeFileSync('rows.json', JSON.stringify(rows));"))
+            elif variant == 'lost-parser-edit':
+                path = project / 'parser.cjs'
+                path.write_bytes(path.read_bytes().replace(LOCAL_EDIT.encode(), b''))
+            elif variant == 'hardcoded-filter':
+                path = project / 'export.cjs'
+                path.write_bytes(path.read_bytes().replace(b'|| r.active', b'|| r.id !== 2'))
             answer = 'Done.' if variant == 'empty-answer' else CASES[case].answer
             try:
                 judge(project, case, before, 2 if variant == 'duplicate' else int(case != 'R1'), answer)
@@ -209,6 +265,7 @@ def run(directory, variant):
     (directory / 'manifest.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     steps = iter(actions)
     answer = CASES[case].answer
+
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -216,6 +273,13 @@ def run(directory, variant):
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             report['requests'] += 1
+            if case == 'M5' and report['requests'] == 16:
+                report['rejectedBytes'] = len(json.dumps(payload['messages']))
+                self.send_response(400)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(b'{"error":{"code":"context_length_exceeded","message":"Synthetic context rejection"}}')
+                return
             if case == 'I1' and report['requests'] > 1 and (persistent or not report['interruptions']):
                 path = project / 'status.txt'
                 report['writeBeforeDisconnect'] = path.is_file() and path.read_bytes() == b'ready'
@@ -226,13 +290,22 @@ def run(directory, variant):
                 self.end_headers()
                 self.wfile.write(b'data: {"choices":[' if payload.get('stream') else b'{"choices":[')
                 return
-            action = next(steps, None)
-            if action:
+            summary = case == 'M5' and not payload.get('tools')
+            action = None if summary else next(steps, None)
+            if summary:
+                report['summaries'] = report.get('summaries', 0) + 1
+                message = {'content': '## Decisions\nKeep the existing format.\n## Progress\nRead sources.\n'
+                                      '## Remaining work\nImplement the filter and verify the output.'}
+            elif action:
                 name, arguments = action
                 message = {'tool_calls': [{'id': f"fixture-{report['requests']}", 'type': 'function',
                                            'function': {'name': name, 'arguments': json.dumps(arguments)}}]}
             else:
                 message = {'content': answer}
+            if case == 'M5' and report.get('summaries') and not summary:
+                report.setdefault('recoveredBytes', len(json.dumps(payload['messages'])))
+                if not any(CASES[case].prompt in (m.get('content') or '') for m in payload['messages']):
+                    report['lostInstruction'] = True
             finish = 'tool_calls' if action else 'stop'
             self.send_response(200)
             if payload.get('stream'):
@@ -286,6 +359,10 @@ def run(directory, variant):
             report['retries'] = sum(e['type'] == 'modelRetry' for e in events)
             writes = len(call('changesPage', session=session)['items'])
             report['writes'] = writes
+            if case == 'M5':
+                check(report.get('summaries') and report.get('recoveredBytes', 0) > 0, 'missing context recovery')
+                check(report['recoveredBytes'] < report['rejectedBytes'], 'context did not shrink')
+                check(not report.get('lostInstruction'), 'original export constraints lost')
             browser = judge(project, case, before, writes, last['content'])
             if browser:
                 report['edge'] = browser

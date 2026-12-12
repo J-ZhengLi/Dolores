@@ -133,6 +133,84 @@ test().catch(e => { console.error(e); process.exitCode = 1; });
 """
 SEED = {'a': 'first', 'b': 'second', 'legacy': 'before migration'}
 
+BOARD = """<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Projects</title>
+<label>Project <select id="project"><option>Red</option><option>Blue</option></select></label>
+<ol id="items"></ol>
+<script src="board.js"></script></html>
+"""
+SORT_CONTROL = """<label>Sort <select id="sort"><option>Name</option><option>Newest</option></select></label>
+<ol id="items"></ol>"""
+LIST = """const project = document.querySelector('#project');
+const items = document.querySelector('#items');
+const data = {Red: ['Zed', 'Ada'], Blue: ['Uma', 'Lee']};
+function render() {
+  const rows = data[project.value].slice().sort();
+  items.replaceChildren(...rows.map(name => {
+    const li = document.createElement('li');
+    li.textContent = name;
+    return li;
+  }));
+}
+project.onchange = render;
+render();
+"""
+SORT_LOGIC = """const sort = document.querySelector('#sort');
+const key = () => 'order:' + project.value;
+sort.onchange = () => {
+  localStorage.setItem(key(), sort.value);
+  render();
+};
+function render() {
+  sort.value = localStorage.getItem(key()) === 'Newest' ? 'Newest' : 'Name';
+  const rows = data[project.value].slice();
+  if (sort.value === 'Name') rows.sort();"""
+IMPORT = """const fs = require('node:fs');
+module.exports = files => {
+  const rows = JSON.parse(fs.readFileSync('rows.json', 'utf8'));
+  for (const file of files) {
+    const row = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Number.isInteger(row.id)) throw Error('Invalid record');
+    rows.push(row);
+    fs.writeFileSync('rows.json', JSON.stringify(rows));
+  }
+};
+"""
+ATOMIC_CHECK = """const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const load = require('./import.cjs');
+const before = fs.readFileSync('rows.json');
+try {
+  assert.throws(() => load(['first.json', 'bad.json']), /bad.json/);
+  assert.deepEqual(fs.readFileSync('rows.json'), before);
+} finally {
+  fs.writeFileSync('rows.json', before);
+}
+"""
+PARSE_BODY = """  const parts = line.split('=');
+  if (parts.length < 2) return null;
+  return {key: parts.shift().trim(), value: parts.join('=').trim()};"""
+PARSER = 'exports.parse = line => {\n' + PARSE_BODY + '\n};\n'
+LOCAL_EDIT = "  if (line.trimStart().startsWith('#')) return null; // keep local comment support\n"
+EXTRACT = """function splitPair(line) {
+  const index = line.indexOf('=');
+  return index < 0 ? null : {key: line.slice(0, index).trim(), value: line.slice(index + 1).trim()};
+}
+exports.parse = line => {"""
+EXPORT = """const fs = require('node:fs');
+const rows = require('./records.json');
+const lines = rows.map(r => r.id + ',' + r.title);
+fs.writeFileSync('out.csv', '\\uFEFFid,title\\r\\n' + lines.join('\\r\\n') + '\\r\\n');
+"""
+ROWS = [{'id': 8, 'title': 'Chloé', 'active': True}, {'id': 2, 'title': 'Lee', 'active': False},
+        {'id': 1, 'title': 'Ola', 'active': True}]
+EXPORT_CHECK = """const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const run = require('node:child_process').execFileSync;
+run(process.execPath, ['export.cjs']);
+assert.equal(fs.readFileSync('out.csv', 'utf8'), '\\uFEFFid,title\\r\\n8,Chloé\\r\\n2,Lee\\r\\n1,Ola\\r\\n');
+"""
+
 
 CASES = {
     'R1': Case(
@@ -197,6 +275,59 @@ assert.equal(require('./sum.cjs')(3), 'Sum 3.00');
          node('regression.cjs'), node('check.cjs')],
         'Regression and existing checks passed.',
         {'editor.cjs', 'regression.cjs'}, ('failed', 'completed', 'completed')),
+    'M2': Case(
+        'Add a per-project default sort control. Keep the current default and recover from invalid settings.',
+        {'index.html': BOARD, 'board.js': LIST,
+         'README.md': 'Label the select Sort. Name is the default. Newest follows source order. '
+                      'Save each choice in localStorage as order:<project name>. Keep both projects independent.'},
+        [read('index.html'), read('board.js'), read('README.md'),
+         edit('index.html', '<ol id="items"></ol>', SORT_CONTROL),
+         edit('board.js', 'function render() {\n  const rows = data[project.value].slice().sort();', SORT_LOGIC),
+         read('board.js')],
+        'Added per-project sorting. Reviewed the source. Persistence needs a browser check.',
+        {'index.html', 'board.js'}),
+    'M3': Case(
+        'Fix multi-file import so invalid data identifies the bad file and leaves stored rows untouched. Test it.',
+        {'import.cjs': IMPORT, 'rows.json': '[{"id":5}]', 'first.json': '{"id":1}', 'bad.json': '{"id":"bad"}',
+         'README.md': 'Each JSON file holds one record with an integer id. Run node regression.cjs. Preserve sample data.'},
+        [read('import.cjs'), create('regression.cjs', ATOMIC_CHECK), node('regression.cjs'),
+         edit('import.cjs', "    const row = JSON.parse(fs.readFileSync(file, 'utf8'));",
+              "    let row;\n    try { row = JSON.parse(fs.readFileSync(file, 'utf8')); }\n"
+              "    catch { throw Error('Cannot read record: ' + file); }"),
+         edit('import.cjs', "if (!Number.isInteger(row.id)) throw Error('Invalid record');",
+              "if (!Number.isInteger(row?.id)) throw Error('Invalid record: ' + file);"),
+         edit('import.cjs', "    fs.writeFileSync('rows.json', JSON.stringify(rows));\n  }",
+              "  }\n  fs.writeFileSync('rows.json', JSON.stringify(rows));"),
+         node('regression.cjs')],
+        'The import now validates every record before writing. The regression passes.',
+        {'import.cjs', 'regression.cjs'}, ('failed', 'completed')),
+    'M4': Case(
+        'Extract splitPair in parser.cjs. Keep both callers working and preserve my local edits. Run the checks.',
+        {'parser.cjs': PARSER,
+         'keys.cjs': "module.exports = lines => lines.map(require('./parser.cjs').parse).filter(Boolean).map(r => r.key);\n",
+         'values.cjs': "module.exports = lines => lines.map(require('./parser.cjs').parse).filter(Boolean).map(r => r.value);\n",
+         'check.cjs': """const assert = require('node:assert/strict');
+assert.deepEqual(require('./keys.cjs')(['a = b']), ['a']);
+assert.deepEqual(require('./values.cjs')(['a = b']), ['b']);
+"""},
+        [read('parser.cjs'), read('keys.cjs'), read('values.cjs'),
+         edit('parser.cjs', 'exports.parse = line => {', EXTRACT),
+         edit('parser.cjs', PARSE_BODY, '  return splitPair(line);'),
+         node('check.cjs')],
+        'Extracted splitPair and retained local comment handling. Both callers passed.', {'parser.cjs'}, ('completed',)),
+    'M5': Case(
+        'Add --active to export.cjs. Keep the UTF-8 BOM, CRLF and input order. Run the checks and verify the filtered file.',
+        {'export.cjs': EXPORT, 'records.json': json.dumps(ROWS), 'check.cjs': EXPORT_CHECK,
+         'README.md': 'Keep the unfiltered export unchanged. Run node check.cjs and node export.cjs --active.',
+         **{f'notes-{n}.txt': (f'Historical migration {n}. These examples describe an obsolete format.\n' * 100)
+            for n in range(100)}},
+        [read('README.md'), read('export.cjs'), read('records.json'),
+         *[read(f'notes-{n}.txt') for n in range(12)],
+         edit('export.cjs', 'const lines = rows.map', "const lines = rows.filter(r => !process.argv.includes('--active') || r.active).map"),
+         node('check.cjs'), ('run_command', {'program': 'node', 'args': ['export.cjs', '--active']}),
+         read('out.csv')],
+        'Added --active, ran the original checks and read back the filtered export.',
+        {'export.cjs', 'out.csv'}, ('completed', 'completed')),
     'I1': Case(
         'Create status.txt containing only ready and read it back to verify the saved text.', {},
         [create('status.txt', 'ready'), read('status.txt')], 'Verified status.txt contains ready.', {'status.txt'}),
