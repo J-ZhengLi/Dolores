@@ -11,7 +11,7 @@ import time
 import unittest
 from urllib.parse import urlsplit
 
-from daily_driver_attempt import FLAGS, attempt, disposable_profile
+from daily_driver_attempt import FLAGS, attempt, disposable_profile, git_digest
 from daily_driver_cases import CASES
 from daily_driver_relay import Limits, relay
 from desktop_test_support import ROOT
@@ -142,6 +142,7 @@ class RelayTest(unittest.TestCase):
             answer = attempt(path, case, self.base, 'private-key', limits, self.report)
             self.assertEqual(list(path.iterdir()), [path / 'project'])
             self.assertEqual(driver['snapshot'](path / 'project'), self.report['before'])
+            self.assertEqual(git_digest(path / 'project'), self.report['gitBefore'])
             with self.assertRaises(FileExistsError):
                 attempt(path, case, self.base, 'private-key', limits, {})
             self.assertNotIn('private-', json.dumps(self.report))
@@ -195,6 +196,11 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(self.native('M1', actions, limits), 'private-answer', self.report)
         self.assertEqual([d[-1] for d in self.report['decisions']], [True, False, False, True], self.report)
         self.assertEqual([r[-1] for r in self.report['results']], ['read', 'denied', 'denied', 'completed'])
+
+    def test_only_identical_requests_count_as_repeated(self):
+        actions = [('read_text_file', {'path': path}) for path in ('editor.cjs', 'store.cjs', 'editor.cjs')]
+        self.native('R1', actions, replace(LIMITS, calls=4, tokens=4000))
+        self.assertEqual(self.report['repeatedRequests'], 1)
 
 
 if __name__ == '__main__':

@@ -216,6 +216,18 @@ controls only. R1 and final claims on every case still need factual review.
 
 ## Scoring
 
+Run `python scripts/test-daily-driver-score.py -v` to check the
+[scorer](../../../scripts/daily_driver_score.py) with synthetic receipts.
+It counts both repetitions of each case, including missing slots, and
+compares only pairs with two resolved verdicts. Its threshold result covers
+the live sample alone. Review the final answer and visible app outcome
+separately against the actual diff and checks. A partial claim can be
+accurate when it describes a completed change and identifies verification
+left to the independent judge. An accurate blocker still earns no pass.
+For R1 check the save entry point in `editor.cjs`, the write through
+`store.cjs` to `drafts.json`, the matching open and read path and the
+lookup by chat ID. Leave unresolved reviews incomplete.
+
 Record one row per planned attempt. Include case, repetition, track, revision,
 configuration, final status, first failing step, reason, independent verdict,
 claimed result, actual changes, preservation checks, model and tool calls,

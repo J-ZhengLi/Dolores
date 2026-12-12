@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -26,6 +27,28 @@ NODE = {
 FLAGS = ['--preserve-symlinks', '--preserve-symlinks-main']
 TOOLS = {'read_text_file', 'list_folder', 'search_text', 'create_text_file', 'edit_text_file',
          'run_command', 'command_session', 'request_user_input', 'discover_tools'}
+
+
+def git_digest(project):
+    # Never invoke Git on a repository a generated command could have modified.
+    pending = [project / '.git']
+    digest = hashlib.sha256()
+    count = size = 0
+    while pending:
+        path = pending.pop()
+        info = path.lstat()
+        count += 1
+        size += info.st_size
+        if count > 1024 or size > 8 * 1024 * 1024 or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError('Unsafe Git metadata')
+        digest.update(path.relative_to(project).as_posix().encode() + b'\0')
+        if stat.S_ISDIR(info.st_mode):
+            pending.extend(sorted(path.iterdir()))
+        elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+        else:
+            raise ValueError('Unexpected Git entry')
+    return digest.hexdigest()
 
 
 def approve(case, project, request):
@@ -57,7 +80,8 @@ def worker(directory, profile, bundle, case, model, endpoint, password, deadline
     project = Path(directory) / 'project'
     host = NativeHost(profile, Path(bundle))
     call = host.call
-    report = dict(decisions=[], results=[], modelSteps=0, reviewSeconds=0)
+    report = dict(decisions=[], results=[], modelSteps=0, reviewSeconds=0, repeatedRequests=0)
+    seen = set()
     start = time.monotonic()
     progress = Path(directory) / 'progress.json'
 
@@ -68,6 +92,10 @@ def worker(directory, profile, bundle, case, model, endpoint, password, deadline
             began = time.monotonic()
             req = event['request']
             allowed = approve(case, project, req)
+            operation = json.dumps({k: v for k, v in req.items() if k != 'callId'}, sort_keys=True)
+            fingerprint = hashlib.sha256(operation.encode()).digest()
+            report['repeatedRequests'] += int(fingerprint in seen)
+            seen.add(fingerprint)
             # Never retain model-supplied arguments or rejected paths.
             target = req['target'] if allowed and req['name'] != 'run_command' else None
             if allowed and req['name'] == 'run_command':
@@ -92,6 +120,9 @@ def worker(directory, profile, bundle, case, model, endpoint, password, deadline
         call('configure', preferences={'baseUrl': endpoint, 'model': model},
              apiKey=password, rememberConnection=False)
         session = call('createSession', kind='project', path=str(project))['session']['id']
+        permissions = call('taskPermissions', session=session)['policy']
+        if permissions['mode'] != 'review' or permissions['grants'] or call('memories')['automaticPolicy']['enabled']:
+            raise ValueError('Expected default Review access without automatic memory')
         call('start', id=1, session=session, input=CASES[case].prompt)
         # The parent enforces the deadline. This fallback only handles a lost parent.
         done, _ = host.finish(1, callback=review, seconds=deadline - time.monotonic() + 5)
@@ -133,6 +164,7 @@ def attempt(directory, case, base, key, limits, report, bundle=BUNDLE):
     directory.mkdir()
     driver = runpy.run_path(str(Path(__file__).with_name('test-daily-driver.py')))
     report['before'] = driver['seed'](directory / 'project', case)
+    report['gitBefore'] = git_digest(directory / 'project')
     start = time.monotonic()
     wall = start + limits.wall_seconds
     report.update(case=case, provider={}, status='invalid')
