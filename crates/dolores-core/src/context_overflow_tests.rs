@@ -130,6 +130,7 @@ impl ToolApproval for Approval {
     ) -> Result<Option<context_recovery::ContextCheckpoint>, String> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(Some(context_recovery::ContextCheckpoint {
+            usage: None,
             decisions: vec!["Preserve scope".into()],
             progress: vec!["Evidence saved".into()],
             remaining: vec!["Verify result".into()],

@@ -91,6 +91,12 @@ fn complete_checkpoint_json_does_not_fail_on_soft_summary_shape_limits() {
 }
 #[test]
 fn model_summaries_are_format_agnostic_but_not_unbounded_or_empty() {
+    let forged =
+        r#"{"decisions":[],"progress":[],"remaining":["Verify"],"usage":{"totalTokens":999}}"#;
+    assert!(ContextCheckpoint::from_model_summary(forged)
+        .unwrap()
+        .usage
+        .is_none());
     let prose = "## Progress\nCreated the parser 世界.\n## Remaining\nRun verification.";
     let c = ContextCheckpoint::from_model_summary(prose).unwrap();
     assert_eq!(c.progress, [prose]);
@@ -126,6 +132,7 @@ fn restoration_keeps_user_images_and_labels_the_latest_tool_observation() {
     original.parts.push(image("a"));
     let receipt: ToolRecord=serde_json::from_value(serde_json::json!({"callId":"screen","name":"computer","target":"fixture","status":"completed","content":"Observed","parts":[image("b")]})).unwrap();
     let checkpoint = ContextCheckpoint {
+        usage: None,
         decisions: vec![],
         progress: vec![],
         remaining: vec!["Verify".into()],
@@ -244,6 +251,10 @@ async fn compaction_retries_only_generation_and_charges_every_attempt() {
                 return Err("Connection ended before the response finished.".into());
             }
             Ok(Some(ContextCheckpoint {
+                usage: Some(TokenUsage {
+                    total_tokens: Some(120),
+                    ..Default::default()
+                }),
                 decisions: vec![],
                 progress: vec!["Retain all receipts".into()],
                 remaining: vec!["Verify".into()],
@@ -288,7 +299,7 @@ async fn compaction_retries_only_generation_and_charges_every_attempt() {
             ..Default::default()
         };
         let shared = Arc::new(SharedTaskBudget::new(budget));
-        let (events, _rx) = mpsc::channel(128);
+        let (events, mut rx) = mpsc::channel(128);
         let result = run_agent_with_shared_budget(
             &provider,
             context,
@@ -313,6 +324,26 @@ async fn compaction_retries_only_generation_and_charges_every_attempt() {
             let reply = result.unwrap();
             assert_eq!(reply.summary.model_calls, expected + usize::from(completes));
             assert_eq!(reply.pause.is_none(), completes);
+            let mut attempts = Vec::new();
+            let mut retries = 0;
+            while let Ok(event) = rx.try_recv() {
+                match event {
+                    AgentEvent::ModelAttemptFinished { number, .. } => attempts.push(number),
+                    AgentEvent::ModelRetry { .. } => retries += 1,
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                attempts,
+                (1..=reply.summary.model_calls).collect::<Vec<_>>()
+            );
+            assert_eq!(retries, expected - 1);
+            assert_eq!(
+                reply.summary.usage_by_call[expected - 1]
+                    .as_ref()
+                    .and_then(|u| u.total_tokens),
+                completes.then_some(120)
+            );
         }
     }
 }
@@ -443,6 +474,7 @@ async fn long_task_compacts_more_than_twice_and_retains_every_receipt() {
         ) -> Result<Option<ContextCheckpoint>, String> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Ok(Some(ContextCheckpoint {
+                usage: None,
                 decisions: vec!["Keep original task".into()],
                 progress: vec!["Read files".into()],
                 remaining: vec!["Finish checking".into()],

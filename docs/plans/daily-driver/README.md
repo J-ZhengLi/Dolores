@@ -197,10 +197,15 @@ unverified outcome survives reopen with its original evidence.
   first request after a deliberately incomplete summary. It must retain an
   early clarification, a later correction and a changed file, then retrieve
   an original receipt. Recovery stops if essential evidence cannot fit.
-- [ ] **DD2.4** Exercise [context recovery](../../../crates/dolores-core/src/context_recovery.rs)
+- [x] **DD2.4** Exercise [context recovery](../../../crates/dolores-core/src/context_recovery.rs)
   with provider rejection, reasoning overhead, interrupted summaries and repeated
   truncation. Check the next action against the original constraints. Keep retry,
   time and usage accounting cumulative and visible.
+  The long-task fixture interrupts the first summary and later interrupts a
+  tool response. It checks the next request, saved files, retry sequence,
+  attempt durations and exact usage totals against the loopback provider.
+  Private reasoning pressure and repeated output limits have separate
+  provider and [restart](../../../scripts/test-continuation.py) coverage.
 
 **Exit** — A fresh user can reach a tool-enabled task or identify the specific
 setup blocker without losing work. The pressure cases preserve the objective

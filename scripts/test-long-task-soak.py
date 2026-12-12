@@ -67,6 +67,9 @@ def main():
             state['requests'] += 1
             if not body.get('tools'):
                 state['summaries'] += 1
+                if state['summaries'] == 1:
+                    self.interrupt()
+                    return
                 self.respond({'content': '## Decisions\nPreserve KEEP_EARLY_CONSTRAINT and the original objective.\n## Progress\nCompleted file receipts are saved.\n## Remaining\nInspect the running command and verify all expected artifacts.'}, 'stop')
                 return
             if not any('KEEP_EARLY_CONSTRAINT' in m.get('content', '') for m in body['messages']):
@@ -121,11 +124,7 @@ def main():
                 stage = state['retryStage']
                 state['retryStage'] += 1
                 if stage == 0:
-                    payload = 'data: ' + json.dumps({'choices':[{'index':0,'delta':{'reasoning_content':'Public incomplete fixture reasoning'},'finish_reason':None}]}) + '\n\n'
-                    self.send_response(200)
-                    self.send_header('Content-Type','text/event-stream')
-                    self.end_headers()
-                    self.wfile.write(payload.encode())
+                    self.interrupt()
                     return
                 if stage == 1:
                     if body.get('stream') is not False:
@@ -174,6 +173,13 @@ def main():
                     'function': {'name': name, 'arguments': json.dumps(arguments)}}]}, 'tool_calls')
             else:
                 self.respond({'content': 'Public fixture artifacts and supervised command complete. KEEP_EARLY_CONSTRAINT preserved.'}, 'stop')
+
+        def interrupt(self):
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            chunk = {'choices': [{'index': 0, 'delta': {'reasoning_content': 'Public incomplete fixture reasoning'}, 'finish_reason': None}]}
+            self.wfile.write(('data: ' + json.dumps(chunk) + '\n\n').encode())
 
         def respond(self, delta, finish):
             chunks = [{'choices': [{'index': 0, 'delta': delta, 'finish_reason': None}]},
@@ -264,7 +270,19 @@ def main():
         assert len(exported['runs']) == 1, 'One Start must remain one run'
         attempts = [e['data'] for e in exported['runs'][0]['events'] if e['kind'] == 'modelAttemptFinished']
         assert any(a['buffered'] and a['outcome'] == 'timeout' for a in attempts), 'Buffered failure duration and mode must remain inspectable'
-        assert exported['usageSummary']['missingUsageCalls'] >= 1, 'Rejected attempt must remain unknown'
+        events = exported['runs'][0]['events']
+        usage = exported['usageSummary']
+        assert state['summaries'] >= 2 and sum(e['kind'] == 'contextRecoveryFailed' for e in events) == 1
+        assert usage['modelAttempts'] == state['requests'], usage
+        # One rejection, one interrupted summary, one truncated reply and one timeout.
+        assert usage['missingUsageCalls'] == 4, usage
+        assert usage['knownUsage']['totalTokens'] == 120 * (state['requests'] - 4), usage
+        assert [a['number'] for a in attempts] == list(range(1, state['requests'] + 1))
+        assert all(a['elapsedMs'] >= 0 for a in attempts)
+        assert [a['outcome'] for a in attempts if a['outcome'].startswith('summary')][:2] == [
+            'summaryFailed', 'summaryCompleted']
+        retries = [e['data'] for e in events if e['kind'] == 'modelRetry']
+        assert [r['attempt'] for r in retries] == [1, 1, 2] and all(r['delayMs'] > 0 for r in retries)
         result = {'passed': True, 'liveModel': False, 'wallClockSeconds': round(time.monotonic() - began, 2),
                   'commandSeconds': child_result['elapsedSeconds'], 'twoHourGate': child_result['elapsedSeconds'] >= 7200,
                   'fixtureSteps': args.steps, 'verifiedFiles': state['created'], **state,

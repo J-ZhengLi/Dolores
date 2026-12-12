@@ -266,6 +266,7 @@ mod tests {
         assert!(prompt.contains("verification constraints"));
         assert_eq!(pause.receipts, receipts);
         let checkpoint = crate::context_recovery::ContextCheckpoint {
+            usage: None,
             decisions: vec![],
             progress: vec![],
             remaining: vec!["Verify work".into()],

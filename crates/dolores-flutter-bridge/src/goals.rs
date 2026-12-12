@@ -309,7 +309,7 @@ impl dolores_core::ToolApproval for RecoveryApproval {
                 return Err(error);
             }
         };
-        let summary =
+        let mut summary =
             match dolores_core::context_recovery::ContextCheckpoint::from_model_summary(&text) {
                 Ok(summary) => summary,
                 Err(error) => {
@@ -324,6 +324,7 @@ impl dolores_core::ToolApproval for RecoveryApproval {
                 }
             };
         self.log.record(None,"contextRecovered",json!({"summary":summary,"usage":usage,"note":"Untrusted summary, full operation evidence retained; nothing replayed."})).await?;
+        summary.usage = usage;
         Ok(Some(summary))
     }
 }

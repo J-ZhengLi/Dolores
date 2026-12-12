@@ -119,6 +119,11 @@ conversation display, Run history and exports retain the complete evidence.
 Checkpoint summaries accept complete prose, Markdown or legacy JSON as untrusted
 evidence. Empty, interrupted or oversized output remains a failure; JSON shape
 alone is not a failure. Recoverable summary-generation failures can retry twice
-with cancelable backoff; every attempt reserves the shared/persistent budget.
+with cancelable backoff. Every attempt reserves the shared and persistent
+budget. Task call numbers include summary attempts and retries. Record the
+duration and outcome of each attempt, and count provider-reported summary
+usage once in the task total. Missing usage stays unknown. Model-authored
+checkpoint fields cannot supply usage. Plugin turn numbers count only the
+turns routed through that plugin.
 Completed tool actions are never replayed by recovery. Persistent failure saves
 an inspectable checkpoint. See [generation recovery](long-task-recovery.md#generation-recovery).

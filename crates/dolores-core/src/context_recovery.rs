@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContextCheckpoint {
+    /// Provider metadata only. Model-authored summaries cannot supply usage.
+    #[serde(skip)]
+    pub usage: Option<crate::TokenUsage>,
     pub decisions: Vec<String>,
     pub progress: Vec<String>,
     pub remaining: Vec<String>,
@@ -26,6 +29,7 @@ impl ContextCheckpoint {
         // Retain all complete output literally, including unfamiliar JSON
         // shapes. No model-authored field becomes approval or host authority.
         Ok(Self {
+            usage: None,
             decisions: vec![],
             progress: vec![text.to_owned()],
             remaining: vec!["Verify the original objective, current files and unresolved tool outcomes before deciding whether the task is complete.".into()],

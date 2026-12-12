@@ -796,7 +796,8 @@ pub async fn run_agent_with_step_prompt(
     {
         return Err("Selected screenshot exceeds this model's context allowance. Choose a larger-context image model or compact/start a fresh chat; your screenshot and draft remain. Nothing was sent.".into());
     }
-    for number in 1..=model_limit {
+    // StepPrompt numbers only its own turns. Budget and journal numbers also count summaries.
+    for turn_number in 1..=model_limit {
         let instruction_count = instructions.len();
         let mut specs = catalogue.specs();
         let guidance = prepare_external_tool_context(
@@ -832,7 +833,7 @@ pub async fn run_agent_with_step_prompt(
         let mut needs_compaction = rejected_tokens.is_some() || overall_pressure >= 80;
         let mut compaction_deferred = false;
         let mut compacted = false;
-        if needs_compaction && (!recovery_available || number == model_limit) {
+        if needs_compaction && (!recovery_available || summary.model_calls + 1 >= model_limit) {
             return Ok(checkpoint_reply(summary, "Model context checkpoint saved. Compact the conversation before continuing. Completed work remains; recovery never replays completed actions."));
         }
         if needs_compaction {
@@ -877,6 +878,9 @@ pub async fn run_agent_with_step_prompt(
                     }
                     return Ok(checkpoint_reply(summary, "Task budget reached before context recovery. Saved effects remain; inspect progress before continuation."));
                 }
+                let number = summary.model_calls + 1;
+                emit(&events, AgentEvent::ModelStep { number }, &cancel).await?;
+                let started = tokio::time::Instant::now();
                 let result = approval
                     .compact_context(&request_messages, cancel.clone())
                     .await;
@@ -885,17 +889,56 @@ pub async fn run_agent_with_step_prompt(
                 }
                 // Summary generation also spends the durable model budget.
                 summary.model_calls += 1;
-                summary.usage_by_call.push(None);
+                let usage = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|c| c.as_ref())
+                    .and_then(|c| c.usage.clone());
+                summary.usage_by_call.push(usage.clone());
+                emit(
+                    &events,
+                    AgentEvent::ModelAttemptFinished {
+                        number,
+                        buffered: false,
+                        elapsed_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                        outcome: if result.is_ok() {
+                            "summaryCompleted"
+                        } else {
+                            "summaryFailed"
+                        }
+                        .into(),
+                    },
+                    &cancel,
+                )
+                .await?;
+                emit(
+                    &events,
+                    AgentEvent::ModelFinished { number, usage },
+                    &cancel,
+                )
+                .await?;
                 match result {
                     Ok(checkpoint) => break checkpoint,
                     Err(error) => {
-                        if let Some(delay) =
-                            provider.model_retry_delay(&error).filter(|_| retries < 2)
+                        if let Some(delay) = provider
+                            .model_retry_delay(&error)
+                            .filter(|_| retries < 2 && summary.model_calls < model_limit)
                         {
                             retries += 1;
                             let delay = delay
                                 .saturating_mul(retries)
                                 .min(std::time::Duration::from_secs(10));
+                            emit(
+                                &events,
+                                AgentEvent::ModelRetry {
+                                    number,
+                                    attempt: retries as usize,
+                                    delay_ms: delay.as_millis() as u64,
+                                    buffered: false,
+                                },
+                                &cancel,
+                            )
+                            .await?;
                             tokio::select! { biased;
                                 _ = cancel.cancelled() => return Err("Response stopped.".into()),
                                 _ = tokio::time::sleep(delay) => {}
@@ -995,7 +1038,9 @@ pub async fn run_agent_with_step_prompt(
         } else {
             0
         };
-        let mut runtime_status = budget_note_for(number, summary.tools.len(), budget);
+        let number = summary.model_calls + 1;
+        let used_tools = summary.tools.len() + summary.archive.as_ref().map_or(0, |a| a.tool_count);
+        let mut runtime_status = budget_note_for(number, used_tools, budget);
         if band > 0 && recovery_available {
             if band != capacity_band {
                 capacity_band = band;
@@ -1015,7 +1060,7 @@ pub async fn run_agent_with_step_prompt(
             }
             let contribution = tokio::select! { biased;
                 _ = cancel.cancelled() => return Err("Response stopped.".into()),
-                result = prompt.prepare(number, prompt_step, &steering, compacted, cancel.clone()) => match result {
+                result = prompt.prepare(turn_number, prompt_step, &steering, compacted, cancel.clone()) => match result {
                     Ok(contribution) => contribution,
                     Err(error) if summary.model_calls > 0 => {
                         return Ok(checkpoint_reply(summary,&format!("{error} Completed work is saved. Review the plugin before continuing.")));
@@ -1122,7 +1167,7 @@ pub async fn run_agent_with_step_prompt(
         if let Some(prompt) = step_prompt {
             let admitted = tokio::select! { biased;
                 _ = cancel.cancelled() => return Err("Response stopped.".into()),
-                result = prompt.admit(number, cancel.clone()) => result,
+                result = prompt.admit(turn_number, cancel.clone()) => result,
             };
             if let Err(error) = admitted {
                 if summary.model_calls > 0 {
@@ -1171,7 +1216,7 @@ pub async fn run_agent_with_step_prompt(
             let request = async {
                 if let Some(prompt) = step_prompt {
                     prompt
-                        .model_turn(number, Box::new(source), text, cancel.clone())
+                        .model_turn(turn_number, Box::new(source), text, cancel.clone())
                         .await
                 } else {
                     source(text, cancel.clone()).await
