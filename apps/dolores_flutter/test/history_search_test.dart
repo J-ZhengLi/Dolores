@@ -214,6 +214,58 @@ void main() {
     }
   }
 
+  testWidgets(
+    'organizing a result preserves drafts and retries stale edits explicitly',
+    (t) async {
+      final b = SearchBridge();
+      final c = ChatController(b)
+        ..loading = false
+        ..draft = 'Unsent text';
+      final key = GlobalKey();
+      viewport(t, const Size(390, 740));
+      await show(t, c, key: key, dark: true);
+      await t.enterText(find.byType(TextField), 'saved');
+      await t.pump(const Duration(milliseconds: 300));
+      await t.pumpAndSettle();
+      Future<void> choose(String label) async {
+        await t.tap(find.byKey(const Key('history-actions-saved')));
+        await t.pumpAndSettle();
+        if (label == 'Unarchive') await capture(t, key, 'search-restore');
+        await t.tap(find.text(label));
+        await t.pumpAndSettle();
+      }
+
+      await choose('Pin');
+      expect(b.pinned, isTrue);
+      expect(find.byIcon(Icons.push_pin_outlined), findsOneWidget);
+      b.failEdit = true;
+      await choose('Archive');
+      expect(b.archived, isFalse);
+      expect(find.textContaining('Couldn’t update'), findsOneWidget);
+      expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text,
+        'saved',
+      );
+      b.failEdit = false;
+      await t.tap(find.byType(TextField));
+      await t.testTextInput.receiveAction(TextInputAction.done);
+      await t.pumpAndSettle();
+      expect(b.archived, isFalse);
+      await choose('Archive');
+      expect(b.archived, isTrue);
+      expect(find.byIcon(Icons.archive_outlined), findsOneWidget);
+      await choose('Unarchive');
+      expect(b.archived, isFalse);
+      expect(b.pinned, isTrue);
+      await choose('Unpin');
+      expect(b.pinned, isFalse);
+      expect(c.draft, 'Unsent text');
+      expect(b.calls.where((v) => v['command'] == 'start'), isEmpty);
+      await t.pumpWidget(const SizedBox());
+      c.dispose();
+    },
+  );
+
   testWidgets('failed search preserves the query and retries with Enter', (
     t,
   ) async {

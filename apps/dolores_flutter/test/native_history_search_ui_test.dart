@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:dolores_flutter/app_host.dart';
 import 'package:dolores_flutter/bridge.dart';
 import 'package:dolores_flutter/chat.dart';
+import 'package:dolores_flutter/history_search.dart';
 import 'package:dolores_flutter/main.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -170,72 +171,39 @@ void main() {
       }
       expect(rebuildRefusal, contains('Finish or stop running tasks'));
       expect(running.busy, true);
-      bool idle() {
-        final button = find.widgetWithText(FilledButton, 'Search');
-        return button.evaluate().isEmpty ||
-            t.widget<FilledButton>(button).onPressed != null;
-      }
-
-      Future<void> search(String text) async {
+      Future<void> search(String text, String id) async {
         await t.tap(find.byKey(const Key('search-conversations')).first);
-        await t.pump();
-        await wait(
-          () =>
-              find
-                  .byKey(const Key('history-search-text'))
-                  .evaluate()
-                  .isNotEmpty &&
-              idle(),
-        );
+        await wait(() => find.byType(HistorySearch).evaluate().isNotEmpty);
         await t.enterText(find.byKey(const Key('history-search-text')), text);
-        await t.pump();
-        await t.tap(find.text('Search'));
-        await wait(idle);
+        await wait(
+          () => find.byKey(Key('history-result-$id')).evaluate().isNotEmpty,
+        );
       }
 
-      Future<void> tap(String label) async {
-        if (find.text(label).evaluate().isEmpty) {
-          await t.scrollUntilVisible(
-            find.text(label),
-            200,
-            scrollable: find
-                .descendant(
-                  of: find.byType(ListView).last,
-                  matching: find.byType(Scrollable),
-                )
-                .first,
-          );
-        }
-        await t.ensureVisible(find.text(label).last);
-        await t.pump();
-        await t.tap(find.text(label).last);
-        await t.pump();
-        await wait(idle);
+      Future<void> organize(String id, String label) async {
+        await t.tap(find.byKey(Key('history-actions-$id')));
+        await wait(() => find.text(label).hitTestable().evaluate().isNotEmpty);
+        await t.tap(find.text(label));
+        await wait(() => find.text(label).evaluate().isEmpty);
+        await wait(
+          () => find
+              .descendant(
+                of: find.byType(HistorySearch),
+                matching: find.byType(LinearProgressIndicator),
+              )
+              .evaluate()
+              .isEmpty,
+        );
       }
 
-      Future<void> archiveFilter([
-        String label = 'Archived conversations',
-      ]) async {
-        await t.drag(find.byType(ListView).last, const Offset(0, 1500));
-        await t.pumpAndSettle();
-        await t.tap(find.byKey(const Key('history-archive-filter')));
-        await t.pumpAndSettle();
-        await t.tap(find.text(label).last);
-        await t.pumpAndSettle();
-        await t.tap(find.text('Search'));
-        await t.pump();
-        await wait(idle);
-      }
-
-      await search('中文预算');
-      await tap('Pin');
-      await tap('Archive');
-      await archiveFilter();
-      await tap('Unarchive');
-      await t.tap(find.text('Close'));
-      await t.pumpAndSettle();
-      await search('中文预算');
-      await tap('Open conversation');
+      await search('中文预算', saved);
+      await organize(saved, 'Pin');
+      await organize(saved, 'Archive');
+      await t.tap(find.byTooltip('Close search'));
+      await wait(() => find.byType(HistorySearch).evaluate().isEmpty);
+      await search('中文预算', saved);
+      await organize(saved, 'Unarchive');
+      await t.tap(find.byKey(Key('history-result-$saved')));
       await wait(
         () =>
             host!.visible.session == saved &&
@@ -247,13 +215,11 @@ void main() {
       expect(running.draft, 'Newer draft while task is running');
       expect(bodies, hasLength(3));
       expect(await call('taskInputs', {'session': saved}), inputs);
-      await search('Active task with an independent owner');
-      await tap('Archive');
+      await search('Active task with an independent owner', active);
+      await organize(active, 'Archive');
       expect(running.busy, true);
-      await archiveFilter();
-      await tap('Unarchive');
-      await archiveFilter('Current conversations');
-      await tap('Open conversation');
+      await organize(active, 'Unarchive');
+      await t.tap(find.byKey(Key('history-result-$active')));
       await wait(
         () =>
             host!.visible == running &&

@@ -58,6 +58,7 @@ class _HistorySearchState extends State<HistorySearch> {
   List<Map<String, dynamic>> items = [];
   Map<String, dynamic>? cursor;
   String? error;
+  String? organizationNotice;
   Future<dynamic> call(Map<String, dynamic> request) =>
       widget.chat.bridge.call({'command': 'history', 'request': request});
   @override
@@ -69,6 +70,7 @@ class _HistorySearchState extends State<HistorySearch> {
   }
 
   void changed(String value) {
+    organizationNotice = null;
     debounce?.cancel();
     revision++;
     setState(() {
@@ -89,6 +91,7 @@ class _HistorySearchState extends State<HistorySearch> {
     if (query.isEmpty) return;
     final request = ++revision;
     setState(() {
+      organizationNotice = null;
       busy = true;
       error = null;
     });
@@ -120,6 +123,39 @@ class _HistorySearchState extends State<HistorySearch> {
       if (mounted && revision == request) setState(() => error = '$e');
     } finally {
       if (mounted && revision == request) setState(() => busy = false);
+    }
+  }
+
+  Future<void> organize(Map<String, dynamic> item, String field) async {
+    if (opening || busy || !items.contains(item)) return;
+    final current = item['organization'] as Map;
+    final request = revision;
+    setState(() => opening = true);
+    var saved = false;
+    try {
+      await call({
+        'action': 'organize',
+        'session': item['session']['id'],
+        'organization': {...current, field: current[field] != true},
+      });
+      saved = true;
+      await widget.chat.refreshConversationList();
+      if (mounted && request == revision) await search();
+    } catch (e) {
+      if (mounted && request == revision) {
+        setState(() {
+          error = '$e';
+          organizationNotice = saved
+              ? 'Saved. Press Enter to refresh results.'
+              : 'Couldn’t update this chat. Press Enter to refresh results.';
+          selected = -1;
+          items = [];
+          cursor = null;
+        });
+        focus.requestFocus();
+      }
+    } finally {
+      if (mounted) setState(() => opening = false);
     }
   }
 
@@ -231,6 +267,8 @@ class _HistorySearchState extends State<HistorySearch> {
                       );
                     }
                     final item = items[i];
+                    final pinned = item['organization']?['pinned'] == true;
+                    final archived = item['organization']?['archived'] == true;
                     return ListTile(
                       key: Key('history-result-${item['session']['id']}'),
                       shape: RoundedRectangleBorder(
@@ -242,6 +280,19 @@ class _HistorySearchState extends State<HistorySearch> {
                         horizontal: 12,
                         vertical: 2,
                       ),
+                      leading: archived
+                          ? const Icon(
+                              Icons.archive_outlined,
+                              semanticLabel: 'Archived',
+                              size: 18,
+                            )
+                          : pinned
+                          ? const Icon(
+                              Icons.push_pin_outlined,
+                              semanticLabel: 'Pinned',
+                              size: 18,
+                            )
+                          : null,
                       title: Text(
                         item['session']['title'] as String,
                         maxLines: 1,
@@ -255,6 +306,22 @@ class _HistorySearchState extends State<HistorySearch> {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(color: p.muted, fontSize: 12),
                             ),
+                      trailing: PopupMenuButton<String>(
+                        key: Key('history-actions-${item['session']['id']}'),
+                        tooltip: 'Organize conversation',
+                        enabled: !busy && !opening,
+                        onSelected: (field) => organize(item, field),
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            value: 'pinned',
+                            child: Text(pinned ? 'Unpin' : 'Pin'),
+                          ),
+                          PopupMenuItem(
+                            value: 'archived',
+                            child: Text(archived ? 'Unarchive' : 'Archive'),
+                          ),
+                        ],
+                      ),
                       onTap: opening ? null : () => open(item),
                     );
                   },
@@ -274,7 +341,8 @@ class _HistorySearchState extends State<HistorySearch> {
                 child: HelpLabel(
                   help: error!,
                   child: Text(
-                    'Search unavailable. Press Enter to retry.',
+                    organizationNotice ??
+                        'Search unavailable. Press Enter to retry.',
                     style: TextStyle(color: p.errorText),
                   ),
                 ),

@@ -63,6 +63,11 @@ closes search. **More results** shows the next bounded page. Search runs locally
 and never sends your query or history to a provider. Failed searches keep your
 query; press Enter to retry. Queries allow 256 bytes and 50 results per page.
 
+Open **Organize conversation** (⋮) beside a result to pin or archive it.
+Archived chats leave the recent list and stay searchable. Choose **Unarchive**
+in the same menu to restore one. These actions preserve drafts, queued
+instructions and running tasks.
+
 Click the **Notifications** bell in the title bar to read saved app updates and
 task attention. Toasts appear briefly without moving the workspace; click for
 scrollable details, swipe upward or use Dismiss to hide them. Expired and dismissed
