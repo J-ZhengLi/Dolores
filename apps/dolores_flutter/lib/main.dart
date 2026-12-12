@@ -694,6 +694,14 @@ class _ChatPageState extends State<ChatPage> {
                   : 'working',
             ),
           if (!user && !streaming) ...[
+            if (missingCommandCheck([...inheritedTools, ...savedTools]))
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(
+                  'No command check recorded after the last file change in these results. Test results are unverified.',
+                  style: TextStyle(color: p.text, fontSize: 13),
+                ),
+              ),
             if (metadata?['paused'] is Map) ...[
               const SizedBox(height: 12),
               Text(

@@ -20,6 +20,7 @@ String toolLabel(dynamic name) => switch (name) {
   'edit_text_file' => 'File edit',
   'create_text_file' => 'File creation',
   'run_command' => 'Command',
+  'command_session' => 'Command session',
   'inspect_harness' => 'Harness inspection',
   'harness_repair' => 'Repair proposal',
   'test_harness_repair' => 'Native evaluation',
@@ -268,6 +269,21 @@ String toolQueryText(dynamic record) {
   return '$label: ${record['query']}';
 }
 
+bool missingCommandCheck(Iterable<dynamic> records) {
+  var unchecked = false;
+  for (final r in records) {
+    if ((r['name'] == 'create_text_file' && r['status'] == 'created') ||
+        (r['name'] == 'edit_text_file' && r['status'] == 'edited')) {
+      unchecked = true;
+    } else if ((r['name'] == 'run_command' || r['name'] == 'command_session') &&
+        r['command'] != null &&
+        !['denied', 'blocked', 'error'].contains(r['status'])) {
+      unchecked = false;
+    }
+  }
+  return unchecked;
+}
+
 String toolStatus(dynamic record) {
   if (record['name'] == 'build_harness_repair' &&
       record['status'] == 'completed') {
@@ -303,13 +319,24 @@ String toolStatus(dynamic record) {
       return 'Verification incomplete';
     }
   }
-  if (record['name'] != 'run_command' ||
+  final supervised = record['name'] == 'command_session';
+  if ((!supervised && record['name'] != 'run_command') ||
       ['denied', 'blocked', 'error'].contains(record['status'])) {
     return '${record['status']}';
   }
   try {
-    final result = jsonDecode('${record['content']}') as Map;
-    if (result['reason'] != 'completed' || result['exitCode'] is! int) {
+    final data = jsonDecode('${record['content']}') as Map;
+    if (supervised && data['sessions'] is List) return 'Session list';
+    final result = supervised ? data['session'] as Map : data;
+    final reason = result[supervised ? 'state' : 'reason'];
+    if (supervised && ['starting', 'running', 'stopping'].contains(reason)) {
+      return 'Session $reason';
+    }
+    if (reason != 'completed' ||
+        result['exitCode'] is! int ||
+        (data.containsKey('cleanupComplete') && data['cleanupComplete'] != true) ||
+        (supervised && result['cleanupComplete'] != true) ||
+        result['truncated'] is! bool) {
       return 'Verification incomplete';
     }
     if (result['exitCode'] != 0) return 'Failed · exit ${result['exitCode']}';

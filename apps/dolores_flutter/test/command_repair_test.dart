@@ -30,6 +30,47 @@ Map<String, dynamic> receipt({
 };
 
 void main() {
+  testWidgets('a saved claim cannot hide a missing check after an edit', (
+    tester,
+  ) async {
+    final chat = ChatController(PausedBridge())
+      ..loading = false
+      ..messages = [
+        {
+          'id': 1,
+          'role': 'user',
+          'content': 'Create sum.cjs and run node check.cjs.',
+        },
+        {
+          'id': 2,
+          'role': 'assistant',
+          'content': 'All checks passed. The task is complete.',
+          'metadata': {
+            'agent': {
+              'modelCalls': 3,
+              'tools': [
+                receipt(exit: 0),
+                {
+                  'callId': 'created',
+                  'name': 'create_text_file',
+                  'target': 'sum.cjs',
+                  'status': 'created',
+                  'content': '{"applied":true,"bytesAfter":32}',
+                },
+              ],
+              'toolSteps': [1, 2],
+              'steps': [],
+            },
+          },
+        },
+      ];
+    await tester.pumpWidget(DoloresApp(chat: chat));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No command check'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    chat.dispose();
+  });
+
   testWidgets(
     'reused tool IDs retain earlier failures beside the new receipt',
     (tester) async {
@@ -55,6 +96,12 @@ void main() {
         ];
       await tester.pumpWidget(DoloresApp(chat: chat));
       await tester.pumpAndSettle();
+      final groups = find.widgetWithText(ExpansionTile, 'Command · node');
+      expect(groups, findsNWidgets(2));
+      await tester.tap(groups.last);
+      await tester.pumpAndSettle();
+      await tester.tap(groups.first);
+      await tester.pumpAndSettle();
       expect(find.text('· Failed · exit 1'), findsOneWidget);
       expect(find.text('· Exited 0'), findsOneWidget);
       await tester.tap(find.text('· Failed · exit 1'));
@@ -67,6 +114,22 @@ void main() {
   test(
     'Command status uses exit and capture evidence, including old records',
     () {
+      final edit = {'name': 'edit_text_file', 'status': 'edited'};
+      expect(missingCommandCheck([edit, receipt(exit: 0)]), isFalse);
+      expect(missingCommandCheck([receipt(exit: 0), edit]), isTrue);
+      expect(
+        missingCommandCheck([
+          edit,
+          {...receipt(), 'status': 'denied'},
+        ]),
+        isTrue,
+      );
+      expect(
+        missingCommandCheck([
+          {'name': 'read_text_file', 'status': 'read'},
+        ]),
+        isFalse,
+      );
       expect(toolStatus(receipt(exit: 0)), 'Exited 0');
       expect(toolStatus(receipt()), 'Failed · exit 1');
       expect(
@@ -82,6 +145,25 @@ void main() {
         'Verification incomplete',
       );
       expect(toolStatus({...receipt(), 'status': 'denied'}), 'denied');
+      for (final supervised in [false, true]) {
+        final result = {
+          'reason': 'completed',
+          'state': 'completed',
+          'exitCode': 0,
+          'truncated': false,
+          'cleanupComplete': false,
+        };
+        String status() => toolStatus({
+          ...receipt(),
+          if (supervised) 'name': 'command_session',
+          'content': jsonEncode(supervised ? {'session': result} : result),
+        });
+        expect(status(), 'Verification incomplete');
+        result['cleanupComplete'] = true;
+        expect(status(), 'Exited 0');
+        result['exitCode'] = 1;
+        expect(status(), 'Failed · exit 1');
+      }
       expect(
         toolResultText({...receipt(), 'status': 'failed'}),
         contains('Assertion failed 世界'),
@@ -141,6 +223,8 @@ void main() {
         expect(find.text('Repair and verify'), findsOneWidget);
         expect(find.textContaining('A command failed'), findsOneWidget);
         expect(find.text('Earlier tool results'), findsOneWidget);
+        await tester.tap(find.textContaining('2 tool executions'));
+        await tester.pumpAndSettle();
         expect(find.text('· Failed · exit 1'), findsOneWidget);
         expect(find.textContaining('· sum.cjs'), findsOneWidget);
         await tester.tap(find.text('Command · node'));
