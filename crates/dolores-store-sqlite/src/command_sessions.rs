@@ -155,7 +155,16 @@ pub(super) fn output(
     if offset > dolores_core::command_sessions::MAX_OUTPUT {
         return Err("Output cursor exceeds the retained capture limit. Read from offset 0.".into());
     }
-    let row:Option<(String,usize,Vec<u8>)>=conn.query_row("SELECT data,length(output),substr(output,?3,?4) FROM command_sessions WHERE run=?1 AND id=?2",params![owner,id,offset+1,OUTPUT_PAGE],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(storage_error)?;
+    // SQLite returns NULL for a slice of an empty blob. Silent commands still have a receipt.
+    let row: Option<(String, usize, Vec<u8>)> = conn
+        .query_row(
+            "SELECT data,length(output),coalesce(substr(output,?3,?4),X'')
+             FROM command_sessions WHERE run=?1 AND id=?2",
+            params![owner, id, offset + 1, OUTPUT_PAGE],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(storage_error)?;
     let (raw, total, bytes) =
         row.ok_or("Command receipt unavailable. No process was reattached or repeated.")?;
     if offset > total {
@@ -290,6 +299,15 @@ mod tests {
         assert_eq!(recovered.items[0].state, "lost");
         assert_eq!(recovered.items[0].timeout_seconds, 7200);
         assert!(!recovered.items[0].live());
+        let page = store
+            .command_session_output("chat", RUN, &r.receipt.id, 0)
+            .unwrap();
+        assert_eq!(page.receipt, recovered.items[0]);
+        assert!(page.output.is_empty() && !page.has_more && !page.lossy_utf8);
+        assert_eq!(page.next_offset, 0);
+        assert!(store
+            .command_session_output("chat", RUN, &r.receipt.id, 1)
+            .is_err());
         r.receipt.timeout_seconds = dolores_core::command_sessions::MAX_SESSION_SECONDS + 1;
         assert!(store.save_command_session(&r).is_err());
     }

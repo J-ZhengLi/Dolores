@@ -2,8 +2,9 @@
 
 **Status** — DD0 deterministic baseline established on `ab76643`. The
 [scripted matrix](evaluation.md#first-scripted-cases) includes the ten coding
-tasks, interruption cases and safety controls. Live evaluation and native UI
-qualification remain open. Deterministic repairs can proceed.
+tasks, interruption cases and safety controls. DD1–DD3 have deterministic
+coverage. Windows recovery qualification is in progress. The bounded live
+driver, model evaluation and final integration gates remain open.
 
 **I3 recovery** — New pauses retain applied local corrections in order.
 The scripted restart case checks their presence in the resumed model requests.
@@ -250,11 +251,15 @@ next experiment. Live thresholds are judged on the complete DD5 sample.
 
 ## DD4 — Recover without making the user reconstruct the task
 
-- [ ] **DD4.1** Run I1–I6 using [checkpoints](../../../scripts/test-checkpoints.py),
+- [x] **DD4.1** Run I1–I6 using [checkpoints](../../../scripts/test-checkpoints.py),
   [continuation](../../../scripts/test-continuation.py), [task budgets](../../../scripts/test-task-budget.py)
   and the [long task fixture](../../../scripts/test-long-task-soak.py).
   Interrupt both before and after effects. Reopen in a second process and
   compare files, logs, drafts, receipts, pending input and remaining allowances.
+  I3 compares the saved attempt sequence with provider requests, checks the
+  remaining segment allowance and confirms the original journal stays intact.
+  I4 reads the silent command's saved output after restart and checks that
+  no command is live.
 - [ ] **DD4.2** Unify the user-facing explanation across [chat](../../../apps/dolores_flutter/lib/chat.dart),
   [history](../../../apps/dolores_flutter/lib/run_history.dart) and goals.
   Show what changed, what failed, what is uncertain, and the next safe action.

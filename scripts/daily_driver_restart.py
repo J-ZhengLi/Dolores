@@ -69,6 +69,12 @@ def continue_after_limit(host, identity, report):
     expect(paused['reason'] == 'stepLimit' and paused['segments'] == 1, f'wrong checkpoint: {paused["reason"]}')
     journal = call('runEvents', **identity)
     kinds = [event['kind'] for event in journal]
+    attempts = [event['data']['number'] for event in journal if event['kind'] == 'modelAttemptFinished']
+    expect(attempts == list(range(1, report['requests'] + 1)), 'incomplete attempt history after restart')
+    limits = call('scopedSettings', session=session)['effective']['task']
+    expect(limits == BUDGET, 'task limits changed on restart')
+    report['remainingSegments'] = limits['segments'] - paused['segments']
+    expect(report['remainingSegments'] == 1, 'lost continuation allowance')
     expect(kinds.count('contextRecoveryFailed') == 1 and kinds.count('contextRecovered') == 1,
            f'compaction did not recover: {kinds}')
     targets = [e['data']['target'] for e in journal if e['kind'] == 'toolResult']
@@ -101,6 +107,7 @@ def continue_after_limit(host, identity, report):
     resumed = call('runs', session=session)[0]
     expect(resumed['segments'] == BUDGET['segments'] and resumed['parentRun'] == identity['runId'],
            'segment count reset on continuation')
+    expect(call('runEvents', **identity) == journal, 'continued work changed the original journal')
     expect(not host.envelope('start', id=2, session=session, input='Continue working on the previous task.',
                              continuation=last['id'])['ok'], 'source reused')
 
@@ -203,11 +210,17 @@ def reopen(directory, case, endpoint, report):
         if case == 'I4':
             expect(report['priorState'] == 'cancelled', 'Stop not retained')
             expect(call('savedDraft', session=session) == 'Unsaved draft during supervision', 'lost draft')
-            entries = call('commandSession', session=session, request={'operation': 'list'})['items']
+            page = call('commandSession', session=session, request={'operation': 'list'})
+            expect(not page['liveItems'], 'stopped command still live after reopen')
+            entries = page['items']
             expect(len(entries) == 1, 'missing command history')
             report['commandState'] = entries[0].get('state')
             expect(entries[0].get('cleanupComplete') is True, f'command cleanup missing: {list(entries[0])}')
             expect(report['commandState'] in ('closed', 'stopped', 'cancelled'), 'missing stopped command receipt')
+            saved = call('commandSession', session=session, request={
+                'operation': 'read', 'run': identity['runId'], 'id': entries[0]['id'], 'offset': 0})
+            expect(saved['receipt'] == entries[0] and saved['output'] == '' and not saved['hasMore'],
+                   'saved output for the silent command changed after restart')
             expect(len((directory / 'project/started.txt').read_text().splitlines()) == 1, 'duplicate command')
             return
         expect(report['priorState'] == 'interrupted', 'crash not retained')
