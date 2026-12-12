@@ -42,6 +42,7 @@ mod tests {
             segments: 1,
             reason: dolores_core::PauseReason::CommandReview,
             task: "Run the check without editing".into(),
+            steering: vec![],
             receipts: vec![],
         };
         assert!(validate_input(REPAIR_INPUT, &source).is_ok());

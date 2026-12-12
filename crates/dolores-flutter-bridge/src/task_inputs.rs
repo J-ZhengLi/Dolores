@@ -67,9 +67,9 @@ pub(super) struct SteeringApproval {
     pub inner: Arc<dyn dolores_core::ToolApproval>,
     pub store: Arc<dyn SessionStore>,
     pub session: String,
-    pub run: String,
+    pub run: Arc<run_journal::RunLog>,
     pub cancel: CancellationToken,
-    pub claimed: Mutex<Vec<String>>,
+    pub claimed: Mutex<Vec<(String, Option<String>)>>,
 }
 
 impl SteeringApproval {
@@ -85,7 +85,7 @@ impl SteeringApproval {
                 v.mode == InputMode::Steer
                     && v.state == InputState::Pending
                     && (!(state.suspended || state.recovery_required || v.is_plugin_steering())
-                        || v.run.as_deref() == Some(self.run.as_str()))
+                        || v.run.as_deref() == Some(self.run.id.as_str()))
             })
             .collect())
     }
@@ -125,10 +125,20 @@ impl dolores_core::ToolApproval for SteeringApproval {
             }
             // Editing may win between list and claim. Refuse that stale boundary
             // instead of applying different text under an acknowledged revision.
-            let claimed =
-                self.store
-                    .claim_task_input(&self.session, &input.id, input.revision, &self.run)?;
-            claimed_ids.push(input.id);
+            let claimed = self.store.claim_task_input(
+                &self.session,
+                &input.id,
+                input.revision,
+                &self.run.id,
+            )?;
+            // Plugin steering is scoped to its original run. Only carry local user text forward.
+            let local = claimed.origin.as_ref().is_none_or(|origin| {
+                matches!(
+                    origin.source,
+                    dolores_core::conversation::SourceIdentity::Desktop { .. }
+                )
+            });
+            claimed_ids.push((input.id, local.then(|| claimed.text.clone())));
             if let Some(resources) = &self.resources {
                 resources.steering(&skills, true)?;
             }
@@ -145,10 +155,18 @@ impl dolores_core::ToolApproval for SteeringApproval {
             .claimed
             .lock()
             .map_err(|_| "Steering receipt is unavailable.".to_string())?;
-        while let Some(id) = ids.first() {
+        while let Some((id, _)) = ids.first() {
             self.store
                 .finish_task_input(&self.session, id, InputState::Applied)?;
-            ids.remove(0);
+            if let (_, Some(text)) = ids.remove(0) {
+                self.run
+                    .applied_steering
+                    .lock()
+                    .map_err(|_| {
+                        "Applied steering is unavailable. Inspect the task before continuing."
+                    })?
+                    .push(text);
+            }
         }
         Ok(())
     }
@@ -260,7 +278,7 @@ mod tests {
                 }),
                 store: store.clone(),
                 session: "chat".into(),
-                run: "current".into(),
+                run: run_journal::RunLog::new(store.clone(), "current".into()),
                 cancel: cancel.clone(),
                 claimed: Mutex::new(vec![]),
             };
@@ -493,7 +511,7 @@ mod tests {
                 }),
                 store: store.clone(),
                 session: "chat".into(),
-                run: "run".into(),
+                run: run_journal::RunLog::new(store.clone(), "run".into()),
                 cancel: CancellationToken::new(),
             };
             let runtime = Runtime::new().unwrap();

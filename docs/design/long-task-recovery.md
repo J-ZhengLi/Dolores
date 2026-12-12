@@ -36,7 +36,15 @@ to copy it; it cannot promise recovery after process loss while storage is unava
 
 Continue appears on the latest saved paused assistant message. Send or clear an existing draft first. The host validates the source ID and exact recovery input before starting and again during execution. The continuation's message pair is appended only if that source remains latest inside the same SQLite transaction. Old IDs, another session and modified recovery input are refused. A failed or cancelled continuation leaves the original saved segment available; it does not restore the synthetic recovery input into the composer.
 
-The next run uses the currently selected model, request settings, working folder and enabled guidance/skills/tools. The last user context message carries JSON containing the original task, saved partial response and accumulated completed tool receipts. The host labels these fields untrusted and instructs the model to preserve completed effects, inspect current files when needed and request fresh tools/approvals. No pending call is resumed and no old approval is reused. This instruction helps models avoid duplicate work; it does not guarantee every model will follow it. Each new tool invocation still needs a separate decision.
+The next run uses the currently selected model, request settings, working folder and enabled guidance/skills/tools. The last user context message carries JSON containing the original task, applied user corrections in delivery order, saved partial response and accumulated completed tool receipts. The host labels these fields untrusted and instructs the model to preserve completed effects, inspect current files when needed and request fresh tools/approvals. No pending call is resumed and no old approval is reused. This instruction helps models avoid duplicate work; it does not guarantee every model will follow it. Each new tool invocation still needs a separate decision.
+
+Each new pause retains the earlier corrections and appends local steering text
+only after the input is marked applied. Pending input, queued follow-ups,
+run-bound plugin steering, attached context snapshots and skill grants stay
+outside this field. Older pauses without the optional field load with no
+corrections. Never infer them from unrelated input history. If the task and
+corrections exceed the continuation allowance, preserve the saved pause and
+refuse continuation instead of dropping an instruction.
 
 A continuation is its own bounded turn. Repeated pauses retain the original task and accumulated receipts, while each visible response stays in history. After a new ordinary message, the old paused card remains visible but cannot be continued using its stale ID. A completed continuation removes the latest Continue action. Automatic preference learning skips paused replies, avoiding an extra request after incomplete work.
 

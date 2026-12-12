@@ -2381,6 +2381,7 @@ mod tests {
                 segments: 1,
                 reason: dolores_core::PauseReason::OutputLimit,
                 task: "Keep 世界".into(),
+                steering: vec!["Only update the first file.".into()],
                 receipts: vec![],
             }),
         };

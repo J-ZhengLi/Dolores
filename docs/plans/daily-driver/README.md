@@ -5,11 +5,10 @@
 tasks, interruption cases and safety controls. Live evaluation and native UI
 qualification remain open. Deterministic repairs can proceed.
 
-**Open baseline defect (I3)** — Continue after a limit and restart retains
-the original task and queue but omits applied steering from the model request.
-The same instruction survives in-run compaction. Check the paused task and
-continuation prompt before changing recovery limits. A scripted final file
-with the expected name cannot establish instruction retention.
+**I3 recovery** — New pauses retain applied local corrections in order.
+The scripted restart case checks their presence in the resumed model requests.
+Older pauses cannot reconstruct missing corrections. Native UI and live-model
+checks remain open.
 
 ## Standing goal for Codex
 

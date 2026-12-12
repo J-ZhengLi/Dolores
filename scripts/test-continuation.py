@@ -54,12 +54,16 @@ class ModelFixture(BaseHTTPRequestHandler):
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         requests.append(payload)
-        last = payload['messages'][-1]
+        last = next(m for m in reversed(payload['messages']) if m['role'] != 'system')
         input = last['content']
         calls = []
         finish = 'stop'
         text = 'Complete synthetic result.'
-        if mode == 'cancel':
+        if mode == 'steer':
+            calls = [{'index': 0, 'id': f'read-{len(requests)}', 'type': 'function',
+                      'function': {'name': 'read_text_file', 'arguments': '{"path":"part-0.txt"}'}}]
+            finish = 'tool_calls'
+        elif mode == 'cancel':
             text = 'Unsaved continuation'
             finish = 'stop'
         elif last['role'] == 'user' and input == 'output':
@@ -95,13 +99,18 @@ class ModelFixture(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-def done(number, stop=False):
+def done(number, stop=False, steering=None):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         for event in call('poll', id=number):
             if event['type'] == 'toolApproval':
                 request = event['request']
                 assert request['name'] in ['create_text_file', 'read_text_file']
+                if steering:
+                    session, text = steering
+                    call('editTaskInputs', session=session, edit={'action': 'enqueue', 'id': f'steer-{number}',
+                                                                 'text': text, 'mode': 'steer'})
+                    steering = None
                 call('approveTool', id=number, callId=request['callId'], allow=True)
             if stop and event['type'] in ['delta', 'modelText']:
                 call('cancel', id=number)
@@ -183,6 +192,24 @@ try:
         assert recovered['metadata']['agent']['modelCalls'] == 2
         assert any(step['text'] == 'Saved partial 世界' for step in recovered['metadata']['agent']['steps'])
         assert len(requests) == previous_requests + 2
+        mode = 'steer'
+        corrections = ['Preserve the second draft.', 'Write only the first draft.']
+        scoped = call('createSession', kind='project', path=str(folder))['session']['id']
+        call('saveScopedSettings', session=scoped, scope='thread', revision=0,
+             patch={'task': {'modelCalls': 4, 'toolCalls': 1, 'segments': 3, 'elapsedSeconds': 60}})
+        start(91, scoped, 'Check both drafts')
+        for number, correction in enumerate(corrections, 91):
+            assert 'error' not in done(number, steering=(scoped, correction))
+            paused = messages(scoped)[-1]
+            assert paused['metadata']['paused']['reason'] == 'stepLimit'
+            assert paused['metadata']['paused']['task'] == 'Check both drafts'
+            if number == 92:
+                mode = 'normal'
+            start(number + 1, scoped, 'Continue working on the previous task.', paused['id'])
+        assert 'error' not in done(93)
+        prompt = next(m['content'] for m in reversed(requests[-1]['messages']) if m['role'] == 'user')
+        assert all(prompt.count(text) == 1 for text in corrections), 'missing or duplicated steering'
+        assert prompt.index(corrections[0]) < prompt.index(corrections[1])
     else:
         state = json.loads(state_file.read_text())
         session = state['session']

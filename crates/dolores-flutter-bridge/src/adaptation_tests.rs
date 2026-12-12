@@ -122,6 +122,7 @@ fn failed_followup(store: &SqliteStore, root: &str, unrelated: bool) {
             segments: 1,
             reason: PauseReason::OutputLimit,
             task: "Enable config.json".into(),
+            steering: vec![],
             receipts: vec![],
         });
     }

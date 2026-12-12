@@ -1012,7 +1012,7 @@ impl Engine {
                     inner: approval,
                     store: self.store.clone(),
                     session: session.clone().unwrap(),
-                    run: run_id.clone(),
+                    run: log.clone(),
                     cancel: cancel.clone(),
                 })
             } else {
@@ -2138,6 +2138,18 @@ pub(super) async fn execute(
             }
             let _ = output.try_send(json!({"type":"modHint","id":id,"card":card}));
         }
+        let mut applied_steering = Vec::new();
+        if pause.is_some() {
+            if let Some((previous, _)) = &prior {
+                applied_steering.clone_from(&previous.steering);
+            }
+            if let Some(log) = &log {
+                let current = log.applied_steering.lock().map_err(|_| {
+                    "Applied steering is unavailable. Inspect the task before continuing."
+                })?;
+                applied_steering.extend_from_slice(&current);
+            }
+        }
         let metadata = TurnMetadata {
             paused: pause.map(|reason| dolores_core::PausedTask {
                 segments: prior
@@ -2148,6 +2160,7 @@ pub(super) async fn execute(
                     .as_ref()
                     .map(|(p, _)| p.task.clone())
                     .unwrap_or_else(|| input.clone()),
+                steering: applied_steering,
                 receipts,
             }),
             model,
@@ -2274,6 +2287,10 @@ pub(super) async fn execute(
                 .as_ref()
                 .map(|(p, _)| p.task.clone())
                 .unwrap_or_else(|| input.clone()),
+            steering: prior
+                .as_ref()
+                .map(|(p, _)| p.steering.clone())
+                .unwrap_or_default(),
             receipts: prior
                 .as_ref()
                 .map(|(p, _)| p.receipts.clone())

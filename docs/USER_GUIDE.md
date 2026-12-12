@@ -617,6 +617,11 @@ helpers and native repair builds keep their existing native execution mode.
 
 If a task pauses at an output/agent-step limit, inspect retained work and choose **Continue** on the latest paused reply. This starts another bounded run with current settings and fresh approvals. Send or clear any current draft first. **Repair and verify** uses saved failed/incomplete command evidence to repair work and rerun the same check. A model's success claim does not clear failed checks.
 
+Continue includes the text of corrections you applied while the task was running,
+in order. Queued follow-ups remain separate. For pauses saved in older builds,
+check the instructions before continuing. If a correction is missing, start a
+new request with the current constraints and describe any work already done.
+
 | Symptom | Next action |
 | --- | --- |
 | Connection cannot recover | Unlock the credential store, retry recovery or reconnect. |

@@ -202,6 +202,7 @@ pub(super) struct RunLog {
     #[cfg(windows)]
     pub dsh_prompt: std::sync::OnceLock<crate::dsh_prompt::Binding>,
     pub unsaved_answer: Mutex<Option<String>>,
+    pub applied_steering: Mutex<Vec<String>>,
     store: Arc<dyn SessionStore>,
     pub id: String,
     sequence: Mutex<u32>,
@@ -218,6 +219,7 @@ impl RunLog {
             #[cfg(windows)]
             dsh_prompt: Default::default(),
             unsaved_answer: Mutex::new(None),
+            applied_steering: Mutex::new(vec![]),
             store,
             id,
             sequence: Mutex::new(0),
