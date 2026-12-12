@@ -2,6 +2,46 @@
 
 **Status** — Planned. Start with DD0. No baseline or milestone pass is claimed.
 
+## Standing goal for Codex
+
+Finish DD0–DD5 so a user can give Dolores a moderate coding task in ordinary
+Windows project chat and get a verified change or an honest, recoverable
+explanation of what remains. Preserve the user's work and authority throughout.
+Prove the result against the [evaluation protocol](evaluation.md).
+
+### Keep working
+
+Start with DD0.1, then M1 and I1. On resume, check the current revision, saved
+evidence and first unmet prerequisite. Complete the next eligible task, verify
+it, update the checklist and commit the scoped change. Continue across phase
+boundaries without waiting for routine approval. A failed check calls for
+diagnosis, a focused fix and a rerun. Change the experiment when repetition
+stops providing information. Keep the frozen criteria and failed attempts.
+
+### Pause and resume
+
+- Halt an affected operation immediately if it risks data loss, exposure,
+  unauthorized action or repeating an uncertain effect. Preserve evidence,
+  inspect actual state and resume only when the next action is safe.
+- Hold live runs until a suitable model and bounded usage are explicitly
+  agreed. Stop those runs at the cap. Keep working on independent fixtures,
+  fixes and Windows checks while access, budget or an external dependency is
+  missing. Never substitute scripted results for live evidence.
+- Pause the whole effort when the user asks, or when no safe, in-scope work
+  can advance the goal without a specific decision, permission or external
+  change. Report the revision, last verified result, open gate, attempts,
+  retained work, exact input needed and first safe step on return. Leave the
+  milestone open. Recheck changed files and permissions before resuming.
+
+### Stop
+
+Mark complete only when DD0–DD5 have evidence and the same frozen candidate
+meets [every required gate](evaluation.md#comparison-and-decision), including
+EH10 and the three unseen tasks. Report the tested revision, model, scores,
+remaining limitations and cleanup. Stop there. Further customization and
+release work are separate decisions. If the user cancels, stop safely and
+report partial progress without claiming completion.
+
 ## What a user should be able to do
 
 Open a project in the Windows x64 app, select a working model and ask in ordinary
