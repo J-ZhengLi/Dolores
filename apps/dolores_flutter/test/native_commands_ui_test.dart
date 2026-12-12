@@ -238,12 +238,16 @@ void runCommandJourney({bool isolated = false}) {
         'PUBLIC_INPUT 世界\n',
       );
       await tester.tap(find.text('Interrupt'));
+      // Input is also read-only while the interrupt is still pending.
       await waitUntil(
-        () => tester
+        () => find.textContaining('interrupted · exit').evaluate().isNotEmpty,
+      );
+      expect(
+        tester
             .widget<TextField>(find.byKey(const Key('command-input')))
             .readOnly,
+        isTrue,
       );
-      await tester.pumpAndSettle();
       final boundary =
           renderKey.currentContext!.findRenderObject() as RenderRepaintBoundary;
       await tester.runAsync(() async {
@@ -254,7 +258,10 @@ void runCommandJourney({bool isolated = false}) {
         image.dispose();
       });
       await tester.tap(find.text('Close').first);
-      await tester.pumpAndSettle();
+      // The fixture deliberately holds the model reply open behind the dialog.
+      await waitUntil(
+        () => find.byKey(const Key('command-input')).evaluate().isEmpty,
+      );
       await dialog;
       releaseReply.complete();
       await waitUntil(() => !chat.busy);
