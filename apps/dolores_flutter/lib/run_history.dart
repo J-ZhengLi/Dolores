@@ -8,6 +8,7 @@ import 'chat.dart';
 import 'inspector.dart';
 import 'command_sessions.dart';
 import 'agent_timeline.dart';
+import 'tool_activity.dart' show toolLabel, toolStatus;
 
 Future<void> showRunHistory(
   BuildContext context,
@@ -17,6 +18,99 @@ Future<void> showRunHistory(
   context: context,
   builder: (_) => RunHistoryInspector(chat: chat, initialRun: run),
 );
+
+class _RecoveryDetails extends StatelessWidget {
+  const _RecoveryDetails(this.checkpoint);
+  final Map checkpoint;
+
+  @override
+  Widget build(BuildContext context) {
+    final uncertain = checkpoint['uncertainEffects'] as List? ?? [];
+    final evidence = checkpoint['evidence'] as List? ?? [];
+    final work = evidence
+        .where(
+          (r) => const {
+            'create_text_file',
+            'edit_text_file',
+            'run_command',
+            'command_session',
+          }.contains(r['name']),
+        )
+        .toList();
+    String outcome(dynamic record) {
+      if (record['returned'] != true) return 'Result unavailable';
+      return switch (record['name']) {
+        'create_text_file' => 'Created',
+        'edit_text_file' => 'Edited',
+        _ => toolStatus(record),
+      };
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SelectableText('${checkpoint['goal']}'),
+        if (work.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          const Text(
+            'Recent file changes and commands',
+            style: TextStyle(fontWeight: FontWeight.w600),
+          ),
+          for (final item in work.skip(work.length > 3 ? work.length - 3 : 0))
+            Text(
+              '${outcome(item)} · ${item['target'] ?? toolLabel(item['name'])}',
+            ),
+        ],
+        if (uncertain.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          const Text(
+            'These actions may have run. Check their effects before trying again.',
+            style: TextStyle(fontWeight: FontWeight.w600),
+          ),
+          for (final item in uncertain)
+            Text(
+              '${toolLabel(item['name'])} · ${item['target'] ?? 'Target unknown'}',
+            ),
+        ],
+        if ((checkpoint['savedDraft'] as String? ?? '').isNotEmpty) ...[
+          const SizedBox(height: 12),
+          const Text(
+            'Saved draft',
+            style: TextStyle(fontWeight: FontWeight.w600),
+          ),
+          SelectableText(checkpoint['savedDraft']),
+        ],
+        const SizedBox(height: 12),
+        if ([
+          'failed',
+          'paused',
+          'cancelled',
+          'interrupted',
+        ].contains(checkpoint['run']['state']))
+          const Text(
+            'Preparing a draft sends nothing. Review Changes and any failed checks before sending.',
+          ),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: const Text('Checkpoint details'),
+          children: [
+            SelectableText(
+              const JsonEncoder.withIndent('  ').convert({
+                for (final key in [
+                  'proposedPlan',
+                  'uncertainEffects',
+                  'pauseReason',
+                  'note',
+                ])
+                  if (checkpoint[key] != null) key: checkpoint[key],
+              }),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
 
 class RunHistoryInspector extends StatefulWidget {
   final ChatController chat;
@@ -309,11 +403,7 @@ class _RunHistoryInspectorState extends State<RunHistoryInspector> {
                     ],
                   ),
                 if (checkpoint != null) ...[
-                  SelectableText(
-                    'Goal: ${checkpoint!['goal']}\nProposed plan (unverified): ${checkpoint!['proposedPlan']}\nUncertain effects: ${checkpoint!['uncertainEffects']}\nPause/end: ${checkpoint!['pauseReason']}\n${checkpoint!['note']}',
-                  ),
-                  if (checkpoint!['savedDraft'] != '')
-                    SelectableText('Saved draft: ${checkpoint!['savedDraft']}'),
+                  _RecoveryDetails(checkpoint!),
                   TextButton(
                     onPressed:
                         pending ||

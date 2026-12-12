@@ -56,10 +56,14 @@ class ReadableBridge extends RunBridge {
 }
 
 class RunBridge extends HistoryBridge {
+  Map<String, dynamic>? recovery;
   bool inspectionFailed = false;
   String? requested;
   @override
   Future<dynamic> call(Map<String, dynamic> command) async {
+    if (command['command'] == 'runCheckpoint' && recovery != null) {
+      return recovery;
+    }
     if (command['command'] == 'runs') {
       if (inspectionFailed) throw 'Evidence unavailable. Refresh.';
       return [
@@ -89,6 +93,67 @@ class RunBridge extends HistoryBridge {
 }
 
 void main() {
+  testWidgets(
+    'Uncertain effects precede recovery without exposing raw arguments',
+    (t) async {
+      viewport(t, const Size(420, 820));
+      await t.runAsync(loadReviewFonts);
+      final bridge = RunBridge()
+        ..recovery = {
+          'run': {'state': 'interrupted'},
+          'goal': 'Verify the saved count',
+          'savedDraft': 'My next question',
+          'evidence': [
+            {
+              'name': 'create_text_file',
+              'target': 'count.txt',
+              'returned': true,
+            },
+            {
+              'name': 'run_command',
+              'target': 'node',
+              'returned': true,
+              'content':
+                  '{"reason":"completed","exitCode":1,"truncated":false}',
+            },
+          ],
+          'uncertainEffects': [
+            {
+              'name': 'run_command',
+              'target': 'node',
+              'arguments': 'raw fixture arguments',
+            },
+          ],
+        };
+      final chat = ChatController(bridge)
+        ..session = 'chat'
+        ..durableDrafts = true;
+      addTearDown(chat.dispose);
+      final key = GlobalKey();
+      await t.pumpWidget(
+        MaterialApp(
+          theme: doloresTheme(false),
+          home: RepaintBoundary(
+            key: key,
+            child: RunHistoryInspector(chat: chat, initialRun: 'durable'),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.textContaining('Created · count.txt'), findsOneWidget);
+      expect(find.textContaining('Failed · exit 1'), findsOneWidget);
+      expect(find.textContaining('may have run'), findsOneWidget);
+      expect(find.textContaining('raw fixture arguments'), findsNothing);
+      expect(find.textContaining('My next question'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await Scrollable.ensureVisible(
+        t.element(find.text('Recent file changes and commands')),
+        alignment: 0.15,
+      );
+      await t.pumpAndSettle();
+      await capture(t, key, 'interrupted-run-recovery');
+    },
+  );
   for (final dark in [false, true]) {
     for (final width in [420.0, 1000.0]) {
       testWidgets(

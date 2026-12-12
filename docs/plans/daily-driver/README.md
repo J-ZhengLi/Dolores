@@ -260,10 +260,14 @@ next experiment. Live thresholds are judged on the complete DD5 sample.
   remaining segment allowance and confirms the original journal stays intact.
   I4 reads the silent command's saved output after restart and checks that
   no command is live.
-- [ ] **DD4.2** Unify the user-facing explanation across [chat](../../../apps/dolores_flutter/lib/chat.dart),
+- [x] **DD4.2** Unify the user-facing explanation across [chat](../../../apps/dolores_flutter/lib/chat.dart),
   [history](../../../apps/dolores_flutter/lib/run_history.dart) and goals.
   Show what changed, what failed, what is uncertain, and the next safe action.
   Keep evidence inspectable, Stop reachable and unsent text intact.
+  Earlier tasks shows recent changes and command outcomes above the resume
+  action. It flags uncertain effects separately. Goal evidence opens the
+  recorded run. A delayed resume draft cannot overwrite newer text or move
+  to a different chat.
 - [ ] **DD4.3** Verify user steering takes priority at the next safe boundary.
   Recheck current files and permissions on resume. Never replay an uncertain
   effect or resurrect a cancelled child. Exercise a second interruption during

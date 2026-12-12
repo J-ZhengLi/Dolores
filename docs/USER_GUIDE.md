@@ -256,6 +256,9 @@ Drafts, attachments, pending user input and decisions take priority. Ordinary
 queued user turns remain separate from goal segments. Stop or a failed/limited
 run pauses progress; reopening requires explicit **Resume goal**, then **Start
 goal**. Inspect retained instructions and uncertain effects before resuming.
+In **Goal and progress**, use **Review earlier tasks** to inspect a paused
+goal. A criterion with linked evidence has an **Open run for event** button.
+It opens the run that recorded that event without starting another request.
 Two segments without new work/verification receipts block continuation. Resume
 does not reset cumulative counters. At an exhausted allowance, inspect progress,
 clear the prior goal and explicitly save a smaller new one. Prior goals and run
@@ -815,7 +818,16 @@ results. Correct the cause or give a narrower instruction. **Continue** keeps
 a declined command declined even if the model switches between direct and
 supervised execution. Send a new request if you want to reconsider the command.
 
-Open Activity → Earlier tasks, select the latest interrupted, stopped, failed or paused run, and inspect its checkpoint and Changes. Prepare resume draft puts a recovery request in an empty composer; sending it starts fresh work with current settings. Earlier tool calls are never replayed automatically. The checkpoint distinguishes proposed operations, returned receipts and uncertain effects. Large checkpoints need a smaller scoped request.
+Open **Activity → Earlier tasks** and select the latest interrupted, stopped,
+failed or paused run. Review recent file changes and command outcomes. If an
+action may have run, inspect Changes and the affected files or service before
+trying again. Expand **Checkpoint details** for the proposed operations and
+the last recorded event.
+
+**Prepare resume draft** puts a recovery request in an empty composer. It
+keeps newer text and attachments intact if the composer changes while loading.
+Sending the draft starts fresh work with current settings. Earlier tool calls
+are never replayed automatically. Large checkpoints need a smaller scoped request.
 
 Drafts in saved chats are kept locally after a short typing pause. Failed sends and interrupted submitted messages can be restored after restart. Save failures keep the text visible; copy it or edit again to retry. The newest keystrokes within the short debounce interval may not survive a crash.
 

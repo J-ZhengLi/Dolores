@@ -26,6 +26,22 @@ class DraftBridge implements ChatBridge {
 }
 
 void main() {
+  test('A late checkpoint cannot replace a newer draft or cross chats', () async {
+    final chat = ChatController(DraftBridge())..loading = false..session = 'one';
+    addTearDown(chat.dispose);
+    final pending = chat.prepareCheckpoint('source');
+    chat.draft = 'Keep this new request';
+    await expectLater(pending, throwsStateError);
+    expect(chat.draft, 'Keep this new request');
+    expect(chat.resumeRun, isNull);
+
+    chat.draft = '';
+    final switched = chat.prepareCheckpoint('source');
+    chat.session = 'two';
+    await expectLater(switched, throwsStateError);
+    expect(chat.draft, isEmpty);
+    expect(chat.resumeRun, isNull);
+  });
   testWidgets('Saved drafts restore and failed persistence keeps usable text', (tester) async {
     final bridge = DraftBridge();
     final chat = ChatController(bridge)..loading = false..durableDrafts = true..session = 'one';

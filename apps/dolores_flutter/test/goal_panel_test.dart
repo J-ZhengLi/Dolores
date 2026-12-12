@@ -40,6 +40,13 @@ class GoalBridge extends QueueBridge {
   @override
   Future<dynamic> call(Map<String, dynamic> c) async {
     if (c['command'] == 'goal') return goal;
+    if (c['command'] == 'runs') return [];
+    if (c['command'] == 'runEvents') {
+      expect(c['runId'], 'verified-run');
+      return [
+        {'sequence': 12, 'kind': 'toolResult', 'state': 'running', 'data': {}},
+      ];
+    }
     if (c['command'] == 'editGoal') {
       if (failGoal) throw StateError('Storage unavailable. Your edits remain.');
       final e = c['edit'] as Map;
@@ -77,6 +84,29 @@ ChatController controller(GoalBridge b) => ChatController(b)
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(loadReviewFonts);
+  testWidgets('Opening goal evidence selects its run without dispatch', (
+    tester,
+  ) async {
+    final goal = savedGoal(state: 'paused');
+    goal['limits'] = {...goal['limits'] as Map, 'modelCalls': null};
+    goal['steps'][0]['evidence'] = [
+      {'run': 'verified-run', 'sequence': 12},
+    ];
+    final bridge = GoalBridge()..goal = goal;
+    final chat = controller(bridge)..draft = 'Unsent text';
+    addTearDown(chat.dispose);
+    await chat.refreshGoal();
+    await tester.pumpWidget(DoloresApp(chat: chat));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Inspect goal and progress'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('7 (automatic) model calls'), findsOneWidget);
+    await tester.tap(find.text('Open run for event 12'));
+    await tester.pumpAndSettle();
+    expect(find.text('12. toolResult · running'), findsOneWidget);
+    expect(bridge.goalStarts, 0);
+    expect(chat.draft, 'Unsent text');
+  });
   testWidgets(
     'failed goal save preserves form and chat draft; saving never starts execution',
     (tester) async {
@@ -185,6 +215,8 @@ void main() {
       await tester.tap(find.byTooltip('Inspect goal and progress'));
       await tester.pumpAndSettle();
       expect(find.textContaining('7/12 model calls'), findsOneWidget);
+      expect(find.text('No linked evidence yet'), findsOneWidget);
+      expect(find.text('Review earlier tasks'), findsOneWidget);
       expect(find.byKey(const Key('resume-goal')), findsOneWidget);
       await tester.tap(find.byKey(const Key('resume-goal')));
       await tester.pumpAndSettle();
@@ -229,7 +261,7 @@ void main() {
         final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
         image.dispose();
         final file = File(
-          '../../output/harness/eh03-${dark ? 'dark' : 'light'}-compact.png',
+          '${const String.fromEnvironment('DESIGN_RENDER_DIR', defaultValue: '../../output/harness')}/eh03-${dark ? 'dark' : 'light'}-compact.png',
         );
         file.parent.createSync(recursive: true);
         file.writeAsBytesSync(bytes!.buffer.asUint8List());

@@ -1,9 +1,11 @@
 import 'form_field_layout.dart';
+
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
 import 'chat.dart';
+import 'run_history.dart';
 
 Future<void> showGoal(BuildContext context, ChatController chat) async {
   await chat.refreshGoal();
@@ -102,6 +104,9 @@ class _GoalEditorState extends State<_GoalEditor> {
         g != null && !['completed', 'cleared'].contains(g['state']);
     final used = g?['used'] as Map?;
     final limits = g?['limits'] as Map?;
+    String allowance(String key) => limits?[key] == null
+        ? '${used?[key]} (automatic)'
+        : '${used?[key]}/${limits?[key]}';
     return PopScope(
       canPop: !saving,
       child: AlertDialog(
@@ -173,13 +178,37 @@ class _GoalEditorState extends State<_GoalEditor> {
                             : Icons.radio_button_unchecked,
                       ),
                       title: Text('${s['criterion']}'),
-                      subtitle: SelectableText(
-                        'Evidence: ${jsonEncode(s['evidence'])}',
-                      ),
+                      subtitle: (s['evidence'] as List).isEmpty
+                          ? const Text('No linked evidence yet')
+                          : Wrap(
+                              children: [
+                                for (final link in s['evidence'])
+                                  TextButton(
+                                    onPressed: () => showRunHistory(
+                                      context,
+                                      chat,
+                                      run: link['run'],
+                                    ),
+                                    child: Text(
+                                      'Open run for event ${link['sequence']}',
+                                    ),
+                                  ),
+                              ],
+                            ),
                     ),
                   SelectableText(
-                    'Cumulative attempts: ${used?['modelCalls']}/${limits?['modelCalls']} model calls · ${used?['toolCalls']}/${limits?['toolCalls']} tools · ${used?['segments']}/${limits?['segments']} segments · ${used?['activeSeconds']} active seconds',
+                    '${allowance('modelCalls')} model calls · ${allowance('toolCalls')} tools · ${allowance('segments')} segments · ${used?['activeSeconds']} active seconds',
                   ),
+                  if ([
+                    'paused',
+                    'blocked',
+                    'budgetLimited',
+                  ].contains(g['state']))
+                    TextButton.icon(
+                      onPressed: () => showRunHistory(context, chat),
+                      icon: const Icon(Icons.history, size: 18),
+                      label: const Text('Review earlier tasks'),
+                    ),
                   ExpansionTile(
                     title: const Text('Saved goal details'),
                     children: [

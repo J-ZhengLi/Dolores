@@ -1147,17 +1147,24 @@ class ChatController extends ChangeNotifier {
 
   Future<void> prepareCheckpoint(String source) async {
     if (busy || changing || loading || session == null) return;
-    if (draft.trim().isNotEmpty || attachments.isNotEmpty) {
+    if (draft.isNotEmpty || attachments.isNotEmpty) {
       throw StateError(
         'Send or clear the current draft before preparing recovery.',
       );
     }
+    final target = session;
     final value = await bridge.call({
       'command': 'checkpointDraft',
-      'session': session,
+      'session': target,
       'runId': source,
     });
     if (_disposed) return;
+    if (session != target || busy || changing || loading ||
+        draft.isNotEmpty || attachments.isNotEmpty) {
+      throw StateError(
+        'The chat or draft changed. Review the current chat before preparing recovery again.',
+      );
+    }
     draft = value as String;
     resumeRun = source;
     viewRevision++;
