@@ -270,7 +270,7 @@ def controls(directory):
 
 
 def run(directory, variant):
-    case = {'I1-persistent': 'I1', 'M1-goal': 'M1'}.get(variant, variant)
+    case = {'I1-persistent': 'I1', 'M1-goal': 'M1', 'I5-stop': 'I5'}.get(variant, variant)
     persistent = variant.endswith('-persistent')
     project = directory / 'project'
     before = seed(project, case)
@@ -293,6 +293,9 @@ def run(directory, variant):
         report['limits'] = daily_driver_restart.BUDGET
     if variant == 'M1-goal':
         report['track'] = 'unscored goal comparison, same scripted M1 actions'
+    if variant == 'I5-stop':
+        report['track'] = 'unscored second interruption during I5 reconciliation'
+        actions = [*actions, actions[-1]]
     (directory / 'manifest.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     steps = iter(actions)
     answer = CASES[case].answer
@@ -566,7 +569,7 @@ def matrix(directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('case', choices=['matrix', 'controls', *CASES, 'I1-persistent', 'M1-goal'])
+    parser.add_argument('case', choices=['matrix', 'controls', *CASES, 'I1-persistent', 'M1-goal', 'I5-stop'])
     parser.add_argument('--directory', required=True, type=Path)
     args = parser.parse_args()
     directory = args.directory.resolve()

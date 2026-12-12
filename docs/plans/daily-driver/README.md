@@ -268,10 +268,14 @@ next experiment. Live thresholds are judged on the complete DD5 sample.
   action. It flags uncertain effects separately. Goal evidence opens the
   recorded run. A delayed resume draft cannot overwrite newer text or move
   to a different chat.
-- [ ] **DD4.3** Verify user steering takes priority at the next safe boundary.
+- [x] **DD4.3** Verify user steering takes priority at the next safe boundary.
   Recheck current files and permissions on resume. Never replay an uncertain
   effect or resurrect a cancelled child. Exercise a second interruption during
   recovery, a declined approval and a failed checkpoint save.
+  The supplemental `I5-stop` driver case stops during the first recovery
+  review. It checks the original uncertainty, rejects the stale approval
+  and permits a fresh read of the counter. The [segment test](../../../crates/dolores-core/src/task_segment_tests.rs)
+  covers cancellation, storage failure and steering during maintenance.
 
 **Exit** — Every interruption yields the specified safe outcome. The user can
 recover through normal controls without editing configuration files, querying

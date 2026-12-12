@@ -229,6 +229,32 @@ def reopen(directory, case, endpoint, report):
         expect(counter.read_bytes() == b'1', 'unexpected count before reconciliation')
         prompt = call('checkpointDraft', **identity)
         expect('Uncertain effects' in prompt and 'run_command' in prompt, 'uncertainty missing from recovery')
+        if report['case'] == 'I5-stop':
+            call('start', id=41, session=session, input=prompt, resumeRun=identity['runId'])
+
+            def stop_review(event):
+                if event['type'] == 'toolApproval':
+                    request = event['request']
+                    expect(request['name'] == 'read_text_file' and request['target'] == 'count.txt',
+                           'unexpected recovery proposal')
+                    report['stoppedReview'] = request['callId']
+                    call('cancel', id=41)
+
+            done, events = host.finish(41, callback=stop_review, seconds=15)
+            expect(done.get('error') and report.get('stoppedReview') and
+                   not any(e['type'] == 'toolResult' for e in events), 'Stop failed during reconciliation')
+            interrupted = call('runs', session=session)[0]
+            expect(interrupted['state'] == 'cancelled' and interrupted['parentRun'] == identity['runId'],
+                   'lost second interruption')
+            report['interruptions'] = 2
+            identity = {'session': session, 'runId': interrupted['id']}
+            checkpoint = call('runCheckpoint', **identity)
+            expect(checkpoint['goal'] == CASES[case].prompt and
+                   [i['name'] for i in checkpoint['uncertainEffects']] == ['run_command'],
+                   'lost original goal or uncertainty after Stop')
+            expect(counter.read_bytes() == b'1', 'command repeated during interrupted recovery')
+            prompt = call('checkpointDraft', **identity)
+            expect('run_command' in prompt, 'missing original uncertainty after Stop')
         call('start', id=1, session=session, input=prompt, resumeRun=identity['runId'])
 
         def review(event):
@@ -236,6 +262,10 @@ def reopen(directory, case, endpoint, report):
                 request = event['request']
                 expect(not report['approvals'] and request['name'] == 'read_text_file'
                        and request['target'] == 'count.txt', 'unexpected action during recovery')
+                if 'stoppedReview' in report:
+                    expect(request['callId'] != report['stoppedReview'], 'reused a cancelled review')
+                    expect(not host.envelope('approveTool', id=1, callId=report['stoppedReview'], allow=True)['ok'],
+                           'accepted stale approval during recovery')
                 report['approvals'].append(request['name'])
                 call('approveTool', id=1, callId=request['callId'], allow=True)
             if event['type'] == 'toolResult':
