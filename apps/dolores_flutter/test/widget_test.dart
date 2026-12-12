@@ -30,6 +30,7 @@ class ConnectionBridge extends FakeBridge {
   List<String> choices = ['fixture'];
   Map<String, int?> contexts = {};
   bool listingFails = false;
+  bool keyDenied = false;
   @override
   Future<dynamic> call(Map<String, dynamic> command) async {
     commands.add(command);
@@ -69,6 +70,9 @@ class ConnectionBridge extends FakeBridge {
         remembered = command['rememberConnection'] == true;
         warning = null;
       case 'listModels':
+        if (keyDenied) {
+          throw 'Model listing denied. Check your key and permissions.';
+        }
         if (listingFails) {
           throw StateError('Model listing unavailable. Add a model manually.');
         }
@@ -81,6 +85,47 @@ class ConnectionBridge extends FakeBridge {
 }
 
 void main() {
+  testWidgets('a failed model lookup stays visible on a compact setup screen', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(470, 410);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final bridge = ConnectionBridge()
+      ..keyDenied = true
+      ..activeModel = ''
+      ..choices = [];
+    final chat = ChatController(bridge);
+    await chat.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: ConnectionDialog(chat: chat, setupOnly: true)),
+      ),
+    );
+    final key = find.byKey(const Key('api-key'));
+    final fetch = find.byKey(const Key('fetch-models'));
+    await tester.ensureVisible(key);
+    await tester.enterText(key, 'fixture-key');
+    await tester.ensureVisible(fetch);
+    await tester.tap(fetch);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Check your key').hitTestable(), findsOneWidget);
+    expect(tester.widget<TextField>(key).controller!.text, 'fixture-key');
+    expect(tester.widget<TextField>(key).obscureText, isTrue);
+    expect(bridge.commands.where((c) => c['command'] == 'configure'), isEmpty);
+    bridge.keyDenied = false;
+    await tester.ensureVisible(key);
+    await tester.enterText(key, 'replacement');
+    await tester.ensureVisible(fetch);
+    await tester.tap(fetch);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Check your key'), findsNothing);
+    expect(find.byKey(const ValueKey('enable-model-faster')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    chat.dispose();
+  });
+
   testWidgets(
     'Fetch, enable a subset, and switch beside the draft without losing it',
     (tester) async {

@@ -70,6 +70,11 @@ class _ConnectionDialogState extends State<ConnectionDialog> {
     ),
   );
   bool get working => saving || fetching;
+  void showError(String message) {
+    setState(() => error = message);
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
+
   String? get requestKey =>
       !clearKey &&
           keyInput.text.isEmpty &&
@@ -95,11 +100,11 @@ class _ConnectionDialogState extends State<ConnectionDialog> {
   void addManual() {
     final id = manualModel.text.trim();
     if (id.isEmpty) return;
+    if (utf8.encode(id).length > 200 || selected.length >= 32) {
+      showError('Choose up to 32 models, with IDs up to 200 bytes.');
+      return;
+    }
     setState(() {
-      if (utf8.encode(id).length > 200 || selected.length >= 32) {
-        error = 'Choose up to 32 models, with IDs up to 200 bytes.';
-        return;
-      }
       if (!available.contains(id)) available.add(id);
       selected.add(id);
       manualModel.clear();
@@ -122,10 +127,8 @@ class _ConnectionDialogState extends State<ConnectionDialog> {
       }
     } catch (failure) {
       if (mounted) {
-        setState(() {
-          error = failure.toString();
-          manual = true;
-        });
+        manual = true;
+        showError(failure.toString());
       }
     } finally {
       if (mounted) setState(() => fetching = false);
@@ -200,13 +203,10 @@ class _ConnectionDialogState extends State<ConnectionDialog> {
       }
     } catch (failure) {
       if (mounted) {
-        setState(() {
-          error = failure is FormatException
-              ? failure.message
-              : failure.toString();
-          saving = false;
-        });
-        if (_scroll.hasClients) _scroll.jumpTo(0);
+        saving = false;
+        showError(
+          failure is FormatException ? failure.message : failure.toString(),
+        );
       }
     }
   }
@@ -234,10 +234,8 @@ class _ConnectionDialogState extends State<ConnectionDialog> {
       }
     } catch (failure) {
       if (mounted) {
-        setState(() {
-          saving = false;
-          error = failure.toString();
-        });
+        saving = false;
+        showError(failure.toString());
       }
     }
   }
@@ -462,16 +460,18 @@ class _ConnectionDialogState extends State<ConnectionDialog> {
                             value: selected.contains(id),
                             onChanged: working
                                 ? null
-                                : (value) => setState(() {
+                                : (value) {
                                     if (value! && selected.length >= 32) {
-                                      error = 'Choose up to 32 models.';
-                                    } else {
+                                      showError('Choose up to 32 models.');
+                                      return;
+                                    }
+                                    setState(() {
                                       value
                                           ? selected.add(id)
                                           : selected.remove(id);
                                       error = null;
-                                    }
-                                  }),
+                                    });
+                                  },
                           );
                         },
                       );
