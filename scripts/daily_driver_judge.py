@@ -1,15 +1,21 @@
-"""Run the frozen DD0 Node checks without mounting any host path."""
+"""Isolated Node checks and offline sandboxed Edge checks for DD0."""
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
+import runpy
 import stat
 import subprocess
+from tempfile import TemporaryDirectory
 
 from daily_driver_cases import CASES
+from desktop_test_support import ROOT
 
 
 NODE_CASES = ('R2', 'R3', 'R4', 'M1', 'M3', 'M4', 'M5')
+BROWSER_CASES = ('R5', 'M2')
 NODE_IMAGE = 'node@sha256:6b33b0be1647d1a577f9cebb6c8fc2587cc02c98c9956af8d0289df1791a3d10'
 DOCKER = ['docker', '--context', 'desktop-linux']
 SCRIPTS = ('test-daily-driver.py', 'daily_driver_cases.py', 'daily_driver_restart.py', 'desktop_test_support.py')
@@ -70,13 +76,45 @@ def public_files(project, case):
     return result
 
 
+def browser_judge(case, files):
+    assets = {k: base64.b64encode(files[k]).decode() for k in CASES[case].changed}
+    script = ROOT / 'scripts/fixtures/daily-driver-offline.cjs'
+    stop = runpy.run_path(str(ROOT / 'scripts/run-regressions.py'))['stop_process']
+    with TemporaryDirectory(dir=ROOT / 'output') as folder:
+        env = {k: os.environ[k] for k in ('SystemRoot', 'WINDIR', 'PATH', 'PATHEXT', 'ComSpec',
+                                         'ProgramFiles', 'ProgramFiles(x86)') if k in os.environ}
+        env.update(TEMP=folder, TMP=folder, USERPROFILE=folder)
+        # Edge resolves the Windows profile layout before accepting its disposable data directory.
+        for key, subdir in (('LOCALAPPDATA', 'Local'), ('APPDATA', 'Roaming')):
+            path = Path(folder) / 'AppData' / subdir
+            path.mkdir(parents=True)
+            env[key] = str(path)
+        cmd = ['node', script, '-', case, Path(folder) / 'edge']
+        with subprocess.Popen(cmd, cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as child:
+            try:
+                output, _ = child.communicate(json.dumps(assets).encode(), timeout=45)
+            finally:
+                if child.poll() is None:
+                    stop(child)
+        if child.returncode == 3:
+            raise AssertionError('Leaked sort into Blue')
+        if child.returncode == 2:
+            raise AssertionError('offline check failed')
+        if child.returncode or not re.fullmatch(rb'\d+\.\d+\.\d+\.\d+', output.strip()):
+            raise RuntimeError('Sandboxed Edge judge unavailable')
+        return output.decode().strip()
+
+
 def isolated_judge(project, case, before, writes, answer):
-    if case not in NODE_CASES:
-        raise ValueError('This judge only runs the Node cases')
+    if case not in NODE_CASES + BROWSER_CASES:
+        raise ValueError('Expected a Node or browser case')
     files = public_files(project, case)
     after = {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}
     if {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)} != CASES[case].changed:
         raise AssertionError('unexpected diff')
+    if case in BROWSER_CASES:
+        return browser_judge(case, files)
     context = subprocess.check_output([*DOCKER, 'context', 'inspect', 'desktop-linux', '--format',
                                        '{{.Endpoints.docker.Host}}'], text=True, timeout=10).strip()
     if context != 'npipe:////./pipe/dockerDesktopLinuxEngine':

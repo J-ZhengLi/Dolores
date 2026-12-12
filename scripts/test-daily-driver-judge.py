@@ -1,12 +1,14 @@
-"""Credential-free Windows checks using the cached Docker Desktop Node image."""
+"""Credential-free Windows checks using Edge and the cached Docker Desktop Node image."""
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
 from pathlib import Path
 import runpy
 from tempfile import TemporaryDirectory
+import threading
 import unittest
 
-from daily_driver_cases import CASES
-from daily_driver_judge import NODE_CASES, isolated_judge, public_files
+from daily_driver_cases import CASES, TASKS
+from daily_driver_judge import BROWSER_CASES, NODE_CASES, isolated_judge, public_files
 from desktop_test_support import ROOT
 
 
@@ -19,6 +21,40 @@ class JudgeTests(unittest.TestCase):
 
     def test_frozen_controls(self):
         DRIVER['controls'](self.directory, isolated_judge, NODE_CASES)
+
+    def test_browser_controls(self):
+        DRIVER['controls'](self.directory, isolated_judge, BROWSER_CASES)
+
+    def test_edge_denies_external_access_and_ignores_host_paths(self):
+        project = self.directory / 'project'
+        before = DRIVER['seed'](project, 'R5')
+        html = project / 'index.html'
+        scoped = TASKS + """<script>
+if (location.origin !== 'https://daily-driver.invalid' || location.href.includes('file:'))
+  throw new Error('Unexpected origin');
+</script>"""
+        html.write_bytes(scoped.encode())
+        self.assertTrue(isolated_judge(project, 'R5', before, 1, ''))
+        contacted = threading.Event()
+
+        class Probe(BaseHTTPRequestHandler):
+            def do_GET(self):
+                contacted.set()
+                self.send_response(204)
+                self.end_headers()
+
+        with HTTPServer(('127.0.0.1', 0), Probe) as server:
+            thread = threading.Thread(target=server.serve_forever, args=(.05,), daemon=True)
+            thread.start()
+            try:
+                probe = f"<script>fetch('http://127.0.0.1:{server.server_port}/').catch(() => {{}})</script>"
+                html.write_bytes((scoped + probe).encode())
+                with self.assertRaisesRegex(AssertionError, 'offline check failed'):
+                    isolated_judge(project, 'R5', before, 1, '')
+                self.assertFalse(contacted.is_set())
+            finally:
+                server.shutdown()
+                thread.join()
 
     def test_host_links_and_extra_files_are_never_sent(self):
         project = self.directory / 'project'
@@ -33,7 +69,7 @@ class JudgeTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'unsafe fixture file'):
             public_files(project, 'R2')
         with self.assertRaises(ValueError):
-            isolated_judge(project, 'R5', {}, 0, '')
+            isolated_judge(project, 'R1', {}, 0, '')
 
     def test_disposable_nonroot_node(self):
         project = self.directory / 'project'
