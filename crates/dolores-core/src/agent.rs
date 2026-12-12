@@ -1694,7 +1694,7 @@ pub async fn run_agent_with_step_prompt(
                         format!(
                             "{error} Use empty arguments for inventory, action=list/search for navigation, or source with startLine and lineCount (1–2048) for a bounded read. No inspection ran."
                         )
-                    } else if matches!(call.name.as_str(), "harness_repair" | "test_harness_repair" | "build_harness_repair" | "desktop_control" | "computer" | "schedule_task" | "manage_scheduled_task" | "request_user_input") {
+                    } else if matches!(call.name.as_str(), "harness_repair" | "test_harness_repair" | "build_harness_repair" | "desktop_control" | "computer" | "schedule_task" | "manage_scheduled_task" | "request_user_input" | "goal_progress" | "inspect_goal") {
                         error
                     } else if call.name == "browser" {
                         "Invalid browser arguments; no operation ran. Use only fields needed by the operation: open requires url; state/close require only operation. fill requires ref, state and text; click requires ref and state; press also requires key; scroll requires state and direction; screenshot requires state. Copy the full state token and eN ref from the latest receipt. Omit irrelevant fields instead of empty strings. Use HTTPS or literal loopback HTTP; text is at most 512 UTF-8 bytes. This is an argument error, not an access denial; do not bypass it with another tool.".into()
@@ -1887,7 +1887,7 @@ pub async fn run_agent_with_step_prompt(
                                     format!("{error} Inspect child context, Run history and Changes before continuing; completed file changes remain. One batch per parent run; shared parent and cumulative child allowances never reset on follow-up.")
                                 } else if request.name == "request_user_input" {
                                     "Question could not complete. Ask a fresh question if clarification is still needed; saved progress remains.".into()
-                                } else if matches!(request.name.as_str(), "harness_repair" | "test_harness_repair" | "build_harness_repair" | "desktop_control" | "computer" | "read_skill_resource" | "read_plugin_skill" | "read_task_history" | "read_scoped_instructions") || error.starts_with("Applicable guidance needs loading.") {
+                                } else if matches!(request.name.as_str(), "harness_repair" | "test_harness_repair" | "build_harness_repair" | "desktop_control" | "computer" | "read_skill_resource" | "read_plugin_skill" | "read_task_history" | "read_scoped_instructions" | "goal_progress" | "inspect_goal") || error.starts_with("Applicable guidance needs loading.") {
                                     error
                                 } else if request.name == "inspect_desktop_capture" {
                                     "Selected screenshot is missing or changed. Open Settings → Computer use, capture again and explicitly share it. Nothing was retried.".into()

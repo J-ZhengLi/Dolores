@@ -227,11 +227,29 @@ answer alone cannot complete a goal: every criterion needs retained successful
 work or verification receipts and a normally saved final response. Inspect those
 receipts; their existence is not a guarantee that a model judged them correctly.
 
+For a file change, ask Dolores to read back the result. A write records
+the change. A completed goal needs a later read of each changed file or a
+successful command check covering the work. A later file-tool edit can
+invalidate the evidence, including after a completion request. Inspect the
+paused goal for the remaining check. Earlier receipts stay in Run history.
+
+For a specific command check, give it its own criterion such as
+`Run npm test` or `Run node check.cjs`. Use the program followed by
+space-separated arguments. This simple form does not interpret shell quotes,
+operators or arguments containing spaces. The criterion grants no access.
+Dolores compares the exact program and arguments with the recorded launch
+after the latest file-tool edit. Old command receipts without a launch
+digest cannot establish a match. Check for side effects before retrying.
+
 For a command to count toward a goal, it must finish with exit code zero,
 usable output and no reported cleanup failure. A shortened preview counts
 when the full output was retained. A running session or a list of sessions
 cannot verify a check. Inspect incomplete results in Run history before
 deciding whether to retry.
+
+These checks use the goal's recorded actions. They cannot prove the meaning
+of a free-form criterion, the contents of an unread range, changes made by
+other applications or what a script actually tests. Inspect the results.
 
 Eligible continuation runs through the existing chat owner while the app is open.
 Drafts, attachments, pending user input and decisions take priority. Ordinary

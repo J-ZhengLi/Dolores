@@ -42,6 +42,38 @@ pub struct GoalStep {
     pub done: bool,
     pub evidence: Vec<GoalEvidence>,
 }
+
+impl crate::CommandSpec {
+    pub fn evidence_digest(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for word in std::iter::once(&self.program).chain(&self.args) {
+            hash.update((word.len() as u64).to_le_bytes());
+            hash.update(word);
+        }
+        format!("{:x}", hash.finalize())
+    }
+}
+
+impl GoalStep {
+    /// Match a literal check for evidence only. Never dispatch it or infer permission.
+    pub fn requested_command(&self) -> Option<crate::CommandSpec> {
+        let criterion = self.criterion.trim();
+        let command = if let Some((_, rest)) = criterion
+            .split_once(' ')
+            .filter(|(verb, _)| verb.eq_ignore_ascii_case("run"))
+        {
+            rest.trim()
+        } else {
+            criterion.strip_prefix('`')?.strip_suffix('`')?
+        };
+        let mut words = command.trim_matches('`').split_whitespace();
+        Some(crate::CommandSpec {
+            program: words.next()?.into(),
+            args: words.map(str::to_owned).collect(),
+        })
+    }
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GoalUsage {

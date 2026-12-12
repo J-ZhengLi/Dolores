@@ -69,11 +69,133 @@ fn evidence(s: &SqliteStore, id: &str) -> GoalEvidence {
         sequence: seq,
     }
 }
+fn command_goal() -> GoalEdit {
+    GoalEdit::Set {
+        revision: None,
+        objective: "Create and check the report".into(),
+        criteria: vec!["Run `node check.cjs`".into()],
+        constraints: String::new(),
+    }
+}
+
+fn read_back(s: &SqliteStore, run: &str, after: u32, target: &str) -> u32 {
+    let data = serde_json::json!({
+        "name":"read_text_file","target":target,"returned":true,"content":"Public report"
+    });
+    s.append_run_event(run, after, None, "toolResult", &data)
+        .unwrap()
+}
+
+fn completion(mut steps: Vec<GoalStep>, receipt: GoalEvidence) -> GoalProgress {
+    steps[0].done = true;
+    steps[0].evidence = vec![receipt];
+    GoalProgress {
+        revision: 0,
+        steps,
+        complete: true,
+        blocked: false,
+        note: "Verified".into(),
+    }
+}
+
+fn launch(s: &SqliteStore, proof: &mut GoalEvidence, name: &str, call: &str, arg: &str) {
+    let cmd = dolores_core::CommandSpec {
+        program: "node".into(),
+        args: vec![arg.into()],
+    };
+    proof.sequence = s
+        .append_run_event(
+            &proof.run,
+            proof.sequence,
+            None,
+            "toolIntent",
+            &serde_json::json!({
+                "name":name,"callId":call,"commandDigest":cmd.evidence_digest()
+            }),
+        )
+        .unwrap();
+}
+
+#[test]
+fn unrelated_success_does_not_verify_the_requested_check() {
+    let s = store();
+    let id = "11111111-1111-4111-8111-111111111111";
+    let g = s
+        .edit_goal("chat", &command_goal(), TaskBudget::default())
+        .unwrap();
+    run(&s, id);
+    s.claim_goal("chat", &g.id, g.revision, id).unwrap();
+    let mut proof = evidence(&s, id);
+    launch(&s, &mut proof, "run_command", "unrelated", "other.cjs");
+    launch(&s, &mut proof, "command_session", "early", "check.cjs");
+    proof.sequence = s
+        .append_run_event(
+            id,
+            proof.sequence,
+            None,
+            "toolResult",
+            &serde_json::json!({
+                "name":"edit_text_file","target":"report.txt","returned":true,"content":"Edited"
+            }),
+        )
+        .unwrap();
+    let mut p = GoalProgress {
+        revision: 0,
+        steps: g.steps,
+        complete: true,
+        blocked: false,
+        note: "Verified".into(),
+    };
+    p.steps[0].done = true;
+    for data in [
+        serde_json::json!({"name":"run_command","callId":"unrelated","target":"node","returned":true,
+            "content":r#"{"reason":"completed","exitCode":0,"truncated":false}"#}),
+        serde_json::json!({"name":"read_text_file","target":"report.txt","returned":true,"content":"Report"}),
+        serde_json::json!({"name":"command_session","callId":"poll","returned":true,"content":serde_json::json!({
+            "session":{"run":id,"startCall":"early","state":"completed","cleanupComplete":true,"exitCode":0,"truncated":false}
+        }).to_string()}),
+    ] {
+        proof.sequence = s
+            .append_run_event(id, proof.sequence, None, "toolResult", &data)
+            .unwrap();
+        p.steps[0].evidence = vec![proof.clone()];
+        assert!(
+            s.progress_goal("chat", &g.id, id, &p).is_err(),
+            "accepted {data}"
+        );
+    }
+    launch(&s, &mut proof, "run_command", "other", "other.cjs");
+    launch(&s, &mut proof, "run_command", "fresh", "check.cjs");
+    for call in ["other", "fresh"] {
+        proof.sequence = s
+            .append_run_event(
+                id,
+                proof.sequence,
+                None,
+                "toolResult",
+                &serde_json::json!({
+                    "name":"run_command","callId":call,"target":"node","returned":true,
+                    "content":r#"{"reason":"completed","exitCode":0,"truncated":false}"#
+                }),
+            )
+            .unwrap();
+        p.steps[0].evidence = vec![proof.clone()];
+        assert_eq!(
+            s.progress_goal("chat", &g.id, id, &p).is_ok(),
+            call == "fresh"
+        );
+    }
+    assert_eq!(
+        s.finish_goal("chat", &g.id, id, true, true).unwrap().state,
+        GoalState::Completed
+    );
+}
+
 #[test]
 fn only_complete_command_receipts_can_evidence_a_goal() {
     use serde_json::json;
     let mut mismatches = vec![];
-    for (name, content, expected) in [
+    for (name, mut content, expected) in [
         (
             "run_command",
             json!({"reason":"completed","exitCode":0,"truncated":true}),
@@ -112,30 +234,28 @@ fn only_complete_command_receipts_can_evidence_a_goal() {
         ),
     ] {
         let s = store();
-        let g = s.edit_goal("chat", &set(), TaskBudget::default()).unwrap();
+        let g = s
+            .edit_goal("chat", &command_goal(), TaskBudget::default())
+            .unwrap();
         let id = "11111111-1111-4111-8111-111111111111";
         run(&s, id);
         s.claim_goal("chat", &g.id, g.revision, id).unwrap();
         let mut receipt = evidence(&s, id);
+        launch(&s, &mut receipt, name, "check", "check.cjs");
+        if let Some(session) = content.get_mut("session") {
+            session["startCall"] = json!("check");
+            session["run"] = json!(id);
+        }
         receipt.sequence = s
             .append_run_event(
                 id,
                 receipt.sequence,
                 None,
                 "toolResult",
-                &json!({"name":name,"returned":true,"content":content.to_string()}),
+                &json!({"name":name,"callId":"check","returned":true,"content":content.to_string()}),
             )
             .unwrap();
-        let mut steps = g.steps;
-        steps[0].done = true;
-        steps[0].evidence = vec![receipt];
-        let progress = GoalProgress {
-            revision: 0,
-            steps,
-            complete: true,
-            blocked: false,
-            note: String::new(),
-        };
+        let progress = completion(g.steps, receipt);
         let accepted = s.progress_goal("chat", &g.id, id, &progress).is_ok();
         if accepted != expected {
             mismatches.push((name, content, accepted));
@@ -175,7 +295,7 @@ fn explicit_goal_criteria_receipts_and_normal_finish_are_required() {
     assert!(s
         .progress_goal("chat", &g.id, "11111111-1111-4111-8111-111111111111", &p)
         .is_err());
-    let verified = evidence(&s, "11111111-1111-4111-8111-111111111111");
+    let mut verified = evidence(&s, "11111111-1111-4111-8111-111111111111");
     p.steps[0].evidence = vec![GoalEvidence {
         run: verified.run.clone(),
         sequence: 999,
@@ -196,7 +316,19 @@ fn explicit_goal_criteria_receipts_and_normal_finish_are_required() {
         }];
         assert!(s.progress_goal("chat", &g.id, &verified.run, &p).is_err());
     }
-    p.steps[0].evidence = vec![verified];
+    p.steps[0].evidence = vec![verified.clone()];
+    assert!(
+        s.progress_goal("chat", &g.id, &verified.run, &p).is_err(),
+        "write alone verified the file"
+    );
+    for target in ["unrelated.txt", "report.txt"] {
+        last = read_back(&s, &verified.run, last, target);
+        verified.sequence = last;
+        p.steps[0].evidence = vec![verified.clone()];
+        if target == "unrelated.txt" {
+            assert!(s.progress_goal("chat", &g.id, &verified.run, &p).is_err());
+        }
+    }
     s.progress_goal("chat", &g.id, "11111111-1111-4111-8111-111111111111", &p)
         .unwrap();
     assert!(s
@@ -245,6 +377,92 @@ fn explicit_goal_criteria_receipts_and_normal_finish_are_required() {
         .state,
         GoalState::Completed
     );
+}
+#[test]
+fn read_only_goal_needs_no_file_change_or_command() {
+    let s = store();
+    let id = "11111111-1111-4111-8111-111111111111";
+    let g = s
+        .edit_goal(
+            "chat",
+            &GoalEdit::Set {
+                revision: None,
+                objective: "What does report.txt contain?".into(),
+                criteria: vec!["Read report.txt".into()],
+                constraints: "Do not edit files.".into(),
+            },
+            TaskBudget::default(),
+        )
+        .unwrap();
+    run(&s, id);
+    s.claim_goal("chat", &g.id, g.revision, id).unwrap();
+    s.append_run_event(
+        id,
+        0,
+        Some(dolores_core::RunState::Running),
+        "started",
+        &serde_json::json!({}),
+    )
+    .unwrap();
+    let progress = completion(
+        g.steps,
+        GoalEvidence {
+            run: id.into(),
+            sequence: read_back(&s, id, 1, "report.txt"),
+        },
+    );
+    s.progress_goal("chat", &g.id, id, &progress).unwrap();
+    assert_eq!(
+        s.finish_goal("chat", &g.id, id, true, true).unwrap().state,
+        GoalState::Completed
+    );
+}
+
+#[test]
+fn goal_edit_after_verification_requires_a_new_check_even_after_completion_request() {
+    for restart in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("goals.db");
+        let s = SqliteStore::open(&path).unwrap();
+        s.create("chat").unwrap();
+        let id = "11111111-1111-4111-8111-111111111111";
+        let g = s.edit_goal("chat", &set(), TaskBudget::default()).unwrap();
+        run(&s, id);
+        s.claim_goal("chat", &g.id, g.revision, id).unwrap();
+        let mut checked = evidence(&s, id);
+        checked.sequence = read_back(&s, id, checked.sequence, "report.txt");
+        let mut p = completion(g.steps, checked.clone());
+        let requested = s.progress_goal("chat", &g.id, id, &p).unwrap();
+        s.append_run_event(
+            id,
+            checked.sequence,
+            None,
+            "toolResult",
+            &serde_json::json!({
+                "name":"edit_text_file","target":"report.txt","returned":true,"content":"Edited"
+            }),
+        )
+        .unwrap();
+        p.revision = requested.progress_revision;
+        let accepted = s.progress_goal("chat", &g.id, id, &p).is_ok();
+        let result = if restart {
+            drop(s);
+            let reopened = SqliteStore::open(&path).unwrap();
+            reopened.recover_goals().unwrap();
+            reopened.goal("chat").unwrap().unwrap()
+        } else {
+            s.finish_goal("chat", &g.id, id, true, true).unwrap()
+        };
+        assert!(
+            !accepted && result.state != GoalState::Completed,
+            "stale read accepted={accepted}, final state={:?}",
+            result.state
+        );
+        assert!(!result.completion_requested && !result.steps[0].done);
+        assert_eq!(result.steps[0].evidence, [checked]);
+        assert!(result.note.contains("report.txt"), "{}", result.note);
+        assert_eq!(result.state, GoalState::Paused);
+    }
 }
 #[test]
 fn cumulative_attempts_and_segments_do_not_reset_and_no_progress_blocks() {

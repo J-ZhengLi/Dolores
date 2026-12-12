@@ -135,7 +135,7 @@ class _GoalEditorState extends State<_GoalEditor> {
                       minLines: 2,
                       maxLines: 8,
                       decoration: const InputDecoration(
-                        hintText: 'One verifiable criterion per line',
+                        hintText: 'One criterion per line\nFor a command check, try “Run npm test”',
                       ),
                     ),
                   ),
@@ -245,8 +245,17 @@ class _GoalEditorState extends State<_GoalEditor> {
                 onPressed: saving || chat.busy
                     ? null
                     : () async {
+                        final controller = chat;
+                        final session = controller.session;
+                        final route = ModalRoute.of(context)!;
                         Navigator.pop(context);
-                        await chat.startGoal();
+                        // Let the dialog leave the semantics tree before the chat changes.
+                        await route.completed;
+                        if (controller.session == session &&
+                            controller.goal?['id'] == g['id'] &&
+                            controller.goal?['revision'] == g['revision']) {
+                          await controller.startGoal();
+                        }
                       },
                 child: Text('Start goal', style: labelStyle),
               ),

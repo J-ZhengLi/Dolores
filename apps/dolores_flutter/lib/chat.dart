@@ -709,7 +709,8 @@ class ChatController extends ChangeNotifier {
   }
 
   Future<void> startGoal() async {
-    if (!goalsAvailable ||
+    if (_disposed ||
+        !goalsAvailable ||
         busy ||
         changing ||
         loading ||

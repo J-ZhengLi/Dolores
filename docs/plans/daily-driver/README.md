@@ -143,7 +143,7 @@ live baseline stays open while deterministic repairs proceed.
   Cover zero exit with lost capture, retained full logs, failed cleanup, running
   sessions, malformed receipts, unrelated successes and an exact successful rerun.
   Use the shared command outcome rules for both direct and supervised commands.
-- [ ] **DD1.2** Trace evidence through the [run journal](../../../crates/dolores-flutter-bridge/src/run_journal.rs),
+- [x] **DD1.2** Trace evidence through the [run journal](../../../crates/dolores-flutter-bridge/src/run_journal.rs),
   [goal tools](../../../crates/dolores-flutter-bridge/src/goals.rs) and storage.
   A returned result can describe failure. A write establishes a change. Require
   evidence appropriate to a requested check and invalidate stale verification
@@ -151,6 +151,9 @@ live baseline stays open while deterministic repairs proceed.
   [existing receipt tests](../../../crates/dolores-store-sqlite/src/goal_tests.rs).
   Where relevance cannot be established, show what remains unverified. Preserve
   legitimate read-only questions and historical receipts.
+  [Goal evidence](../../USER_GUIDE.md#goals-and-context-recovery) covers
+  recorded file-tool edits, later reads and literal Run criteria. Other
+  processes and the meaning of free-form instructions still need review.
 - [ ] **DD1.3** In the [agent loop](../../../crates/dolores-core/src/agent.rs)
   and [conversation owner](../../../crates/dolores-flutter-bridge/src/conversation.rs),
   distinguish a saved reply from a verified task. Show the changed files, checks

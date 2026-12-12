@@ -119,6 +119,23 @@ void main() {
       chat.dispose();
     },
   );
+  testWidgets('closing the goal dialog cannot start a different goal', (
+    tester,
+  ) async {
+    final b = GoalBridge()..goal = savedGoal();
+    final chat = controller(b);
+    await tester.pumpWidget(DoloresApp(chat: chat));
+    await tester.pumpAndSettle();
+    final dialog = showGoal(tester.element(find.byType(ChatPage)), chat);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('start-goal')));
+    chat.goal = savedGoal()..['id'] = 'another-goal';
+    await tester.pumpAndSettle();
+    await dialog;
+    expect(b.goalStarts, 0);
+    await tester.pumpWidget(const SizedBox());
+    chat.dispose();
+  });
   testWidgets(
     'goal dispatch yields to drafts, pending input and paused state',
     (tester) async {

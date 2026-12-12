@@ -100,7 +100,7 @@ impl ProgressTool {
             }
         }
         Ok(
-            json!({"goal":g,"receipts":receipts,"note":"Receipt references locate work, not semantic proof. Inspect current files and actual verification outcomes before marking criteria complete."}),
+            json!({"goal":g,"receipts":receipts,"note":"Writes establish changes only. Cite read_text_file for each changed file after its last edit. For a Run criterion cite the exact successful command launched after all edits. Never infer permission to run it. Inspect results and leave unsupported steps open."}),
         )
     }
 }

@@ -99,7 +99,10 @@ void main() {
             case 8:
               tool = 'goal_progress';
               final receipt = jsonDecode(
-                (body['messages'] as List).last['content'] as String,
+                (body['messages'] as List).lastWhere(
+                      (m) => m['role'] == 'tool',
+                    )['content']
+                    as String,
               ) as Map;
               final goal = receipt['goal'] as Map;
               final evidence = (receipt['receipts'] as List).lastWhere(

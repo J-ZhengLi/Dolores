@@ -290,7 +290,11 @@ impl ToolPlugin for LoggedTool {
         cancel: CancellationToken,
     ) -> Result<String, String> {
         self.log.check_conversation()?;
-        self.log.record(None,"toolIntent",json!({"callId":request.call_id,"name":request.name,"target":request.target,"arguments":if matches!(request.name.as_str(),"desktop_control"|"command_session") {request.query.clone()}else{None},"certainty":"Effect outcome is unknown until a result is recorded."})).await?;
+        let mut intent = json!({"callId":request.call_id,"name":request.name,"target":request.target,"arguments":if matches!(request.name.as_str(),"desktop_control"|"command_session") {request.query.clone()}else{None},"certainty":"Effect outcome is unknown until a result is recorded."});
+        if let Some(command) = &request.command {
+            intent["commandDigest"] = json!(command.invocation.evidence_digest());
+        }
+        self.log.record(None, "toolIntent", intent).await?;
         if cancel.is_cancelled() {
             return Err(crate::stopped());
         }

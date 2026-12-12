@@ -71,15 +71,21 @@ void main() {
               tool = 'read_text_file';
               args = {'path': 'goal-report.txt'};
             case 4:
+            case 6:
               tool = 'inspect_goal';
             case 5:
+            case 7:
               tool = 'goal_progress';
               final receipt = jsonDecode(
-                (body['messages'] as List).last['content'] as String,
+                (body['messages'] as List).lastWhere(
+                      (m) => m['role'] == 'tool',
+                    )['content']
+                    as String,
               ) as Map;
               final goal = receipt['goal'] as Map;
+              final source = n == 5 ? 'create_text_file' : 'read_text_file';
               final evidence = (receipt['receipts'] as List).lastWhere(
-                (e) => e['name'] == 'read_text_file',
+                (e) => e['name'] == source,
               ) as Map;
               args = {
                 'revision': goal['progressRevision'],
@@ -216,10 +222,14 @@ void main() {
       await tester.pump();
       await waitUntil(() => chat.goal?['state'] == 'completed' && !chat.busy);
       await dialog;
-      expect(requests, 6);
+      expect(requests, 8);
+      expect(
+        jsonEncode(requestsBody[5]),
+        contains('Unverified change to goal-report.txt'),
+      );
       expect(creates, 1);
       expect(chat.goal!['used']['segments'], 2);
-      expect(chat.goal!['used']['modelCalls'], 6);
+      expect(chat.goal!['used']['modelCalls'], 8);
       expect(chat.goal!['steps'][0]['evidence'], isNotEmpty);
       expect(
         File('${project.path}/goal-report.txt').readAsStringSync(),
@@ -235,6 +245,7 @@ void main() {
           'fileEffects': creates,
           'goal': saved,
           'artifactVerified': true,
+          'writeOnlyClaimRejected': true,
           'twoSegmentsSameBudget': true,
         }),
       );
