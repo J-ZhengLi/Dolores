@@ -105,13 +105,38 @@ from tasks where independent completion is possible.
 
 Start with the existing [contributor workflow](../../../CONTRIBUTING.md#checks-and-recovery).
 For example, these commands exercise the existing coding and restart paths on
-Windows. The DD0 scorer and expanded matrix still need implementation.
+Windows. The expanded DD0 matrix still needs implementation.
 
 ```powershell
 python scripts/check-docs.py
 cargo test --locked -p dolores-core -p dolores-store-sqlite --lib
 python scripts/run-regressions.py --case coding-repair --case exact-edits --case continuation
 ```
+
+### First scripted cases
+
+Build the product with `python scripts/desktop.py build`. For a baseline rerun,
+use the normal bundle built from `ab76643` with the same driver version on both
+builds. Check the recorded DLL hash against the intended build. The checkout ID
+alone does not prove the bundle's origin. Use a new directory per attempt.
+
+```powershell
+python scripts/test-daily-driver.py controls --directory "$PWD/output/dd-controls"
+python scripts/test-daily-driver.py M1 --directory "$PWD/output/dd-m1"
+python scripts/test-daily-driver.py I1 --directory "$PWD/output/dd-i1"
+python scripts/test-daily-driver.py I1-persistent --directory "$PWD/output/dd-i1-persistent"
+```
+
+The [driver](../../../scripts/test-daily-driver.py) owns the exact prompts,
+source, scripted calls and checks for this subset. It creates disposable Git
+projects, a fresh profile per bridge run and a loopback provider. Each bridge
+run writes `manifest.json` before execution and `report.json` after the attempt.
+Keep both with the public project for diagnosis. The controls run without
+Dolores. M1 reruns the new test against the original source and checks the
+delayed save and reopen from separate Node processes. I1 breaks the provider
+response after a committed write, once or throughout the retry allowance.
+These are scripted bridge checks. They do not measure live diagnosis or
+visible Windows controls.
 
 ## Scoring
 

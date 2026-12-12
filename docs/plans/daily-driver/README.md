@@ -1,6 +1,8 @@
 # Dolores as a dependable daily driver
 
-**Status** — Planned. Start with DD0. No baseline or milestone pass is claimed.
+**Status** — DD0 in progress. The pre-fix product revision is `ab76643`.
+The [first scripted cases](evaluation.md#first-scripted-cases) cover M1 and
+I1. The complete baseline and all milestone gates remain open.
 
 ## Standing goal for Codex
 
