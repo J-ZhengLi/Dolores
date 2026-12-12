@@ -1,8 +1,8 @@
 # Workflow lifecycle qualification
 
 EH09.5 qualifies the following Windows x64 host boundaries with credential-free
-loopback fixtures. This closes EH09 under those bounds; EH10 still owns broader
-daily-use, native input, migration, resource and live-model qualification.
+loopback fixtures. [EH10](integrated-harness.md) covers the integrated
+Windows journeys and records the remaining input, resource and model limits.
 
 ## Connected boundary
 

@@ -30,9 +30,9 @@ for reusable Codex/DSH plugin APIs and history migration.
 The [everyday harness batch index](plans/everyday-harness/README.md) is the source
 of truth for batch status. EH00–EH09 have delivered their declared scopes.
 
-- [EH10 integrated qualification](plans/everyday-harness/eh10.md) remains pending.
-  [EH09](plans/everyday-harness/eh09.md) passes its bounded Windows/fixture gates;
-  broader daily-use and release acceptance remain in EH10.
+- [EH10 integrated qualification](qualification/integrated-harness.md) passes
+  the six public Windows journeys. Repeat it on the frozen daily-driver
+  candidate. Live model scoring and the three unseen tasks remain open.
 - Read the [umbrella scope](design/everyday-harness-implementation-plan.md) only
   for cross-batch scope or dependency decisions; ordinary fixes use their feature
   specification and current code.

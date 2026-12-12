@@ -2,14 +2,15 @@
 
 **Status** — DD0 deterministic baseline established on `ab76643`. The
 [scripted matrix](evaluation.md#first-scripted-cases) includes the ten coding
-tasks, interruption cases and safety controls. DD1–DD3 have deterministic
-coverage. Windows recovery qualification is in progress. The bounded live
-driver, model evaluation and final integration gates remain open.
+tasks, interruption cases and safety controls. DD1–DD4 have deterministic
+and Windows recovery coverage. [EH10](../../qualification/integrated-harness.md)
+passed at `3826f7b`. The bounded live driver, model evaluation, unseen tasks
+and the final decision on one frozen candidate remain open.
 
 **I3 recovery** — New pauses retain applied local corrections in order.
 The scripted restart case checks their presence in the resumed model requests.
-Older pauses cannot reconstruct missing corrections. Native UI and live-model
-checks remain open.
+Older pauses cannot reconstruct missing corrections. The rendered controls and
+process restart checks are separate from live-model qualification.
 
 ## Standing goal for Codex
 
@@ -283,7 +284,7 @@ SQLite, retyping the task or granting broader access.
 
 ## DD5 — Decide whether to use Dolores daily
 
-- [ ] **DD5.1** Complete [EH10.1–EH10.7](../everyday-harness/eh10.md) under
+- [x] **DD5.1** Complete [EH10.1–EH10.7](../everyday-harness/eh10.md) under
   their existing gates. Include daily control, long recovery, worktree review
   and repair, branching and attention, supervised extensions, and older-profile
   preservation. Retain the independent EH10 commit and qualification record.
