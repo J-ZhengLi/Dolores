@@ -63,6 +63,10 @@ def relay(base, key, limits, wall_deadline, report):
         def do_POST(self):
             if (self.path != '/v1/chat/completions'
                     or self.headers.get('Authorization') != 'Bearer ' + password):
+                # Closing a socket with unread bytes can discard the 403 on Windows.
+                size = self.headers.get('Content-Length', '')
+                if size.isascii() and size.isdecimal() and len(size) <= 4 and int(size) <= 4096:
+                    self.rfile.read(int(size))
                 self.send_error(403)
                 return
             try:

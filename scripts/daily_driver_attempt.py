@@ -11,8 +11,10 @@ import subprocess
 import sys
 import time
 from urllib.parse import urlsplit
+import uuid
 
 from daily_driver_cases import CASES
+from daily_driver_judge import NODE_IMAGE, public_files
 from daily_driver_relay import relay
 from daily_driver_restart import implementation
 from desktop_test_support import BUNDLE, ROOT, NativeHost
@@ -51,7 +53,46 @@ def git_digest(project):
     return digest.hexdigest()
 
 
-def approve(case, project, request):
+def container_node(profile, project):
+    """Expose a private Node CLI to the bridge. Only Docker sees submitted JavaScript."""
+    node = Path(shutil.which('node.exe')).resolve()
+    docker = Path(shutil.which('docker.exe')).resolve()
+    if ',' in str(project) or project.resolve() != project:
+        raise ValueError('Expected a direct disposable project path')
+    owner = 'dolores-dd5=' + uuid.uuid4().hex
+    cli = Path(profile) / 'cli'
+    cli.mkdir()
+    if node.drive != cli.drive:
+        # The supported Node CLI launcher uses paths relative to its own directory.
+        (cli / 'runtime').mkdir()
+        node = Path(shutil.copyfile(node, cli / 'runtime/node.exe'))
+    runtime = os.path.relpath(node, cli)
+    (cli / 'node.cmd').write_text(f'@"%~dp0{runtime}" "%~dp0container-node.cjs" %*', encoding='utf-8')
+    engine = [str(docker), '-H', 'npipe:////./pipe/dockerDesktopLinuxEngine']
+    args = [*engine[1:], 'run', '--rm', '--init', '--pull=never', '--label', owner,
+            '--network=none', '--read-only', '--user=node', '--cap-drop=ALL',
+            '--security-opt=no-new-privileges', '--log-driver=none', '--memory=256m', '--memory-swap=256m',
+            '--cpus=1', '--pids-limit=48', '--ulimit=fsize=8388608:8388608',
+            '--mount', f'type=bind,source={project},target=/project', '--tmpfs=/project/.git:ro',
+            '-w', '/project', '--entrypoint=/usr/bin/timeout', NODE_IMAGE, '-k', '1', '20', 'node']
+    launcher = cli / 'container-node.cjs'
+    launcher.write_text(
+        "const {spawnSync} = require('node:child_process');\n"
+        f"const docker = {json.dumps(str(docker))}, args = {json.dumps(args)};\n"
+        "const result = spawnSync(docker, args.concat(process.argv.slice(2)), {stdio:'inherit'});\n"
+        "process.exitCode = result.status ?? 125;\n", encoding='utf-8')
+    return dict(node=str(node), launcher=str(launcher), engine=engine, label=owner)
+
+
+def check_containers(runtime):
+    command = [*runtime['engine'], 'ps', '-aq', '--no-trunc', '--filter', 'label=' + runtime['label']]
+    ids = subprocess.check_output(command, timeout=10, text=True).split()
+    if ids:
+        subprocess.run([*runtime['engine'], 'rm', '-f', *ids], timeout=15, check=True, stdout=subprocess.DEVNULL)
+        raise RuntimeError('An isolated command outlived its owner. Inspect its effects before continuing.')
+
+
+def approve(case, project, request, runtime=None):
     name, target = request['name'], request['target']
     if name in ('list_folder', 'search_text'):
         return target == '.'
@@ -63,6 +104,13 @@ def approve(case, project, request):
         return False
     command = request['command']
     scope = command.get('isolation')
+    if runtime:
+        executable = Path(command['executable'].removeprefix('\\\\?\\'))
+        invocation = command['invocation']
+        return (not scope and not command.get('inherit_env') and executable == Path(runtime['node'])
+                and Path(invocation['program'].removeprefix('\\\\?\\')) == executable
+                and any(invocation['args'] == [runtime['launcher'], *script.split()]
+                        for script in NODE.get(case, [])))
     # Rust canonicalizes both Windows paths with the extended-length prefix.
     node = shutil.which('node')
     if (not scope or Path(scope['workspace'].removeprefix('\\\\?\\')) != project or scope['readonly_roots'] != []
@@ -73,7 +121,7 @@ def approve(case, project, request):
                for flags in ([], FLAGS) for script in NODE.get(case, []))
 
 
-def worker(directory, profile, bundle, case, model, endpoint, password, deadline):
+def worker(directory, profile, bundle, case, model, endpoint, password, deadline, runtime=None):
     if (case not in TASKS or urlsplit(endpoint).hostname != '127.0.0.1'
             or not endpoint.startswith('http://127.0.0.1:') or 'DOLORES_TEST_API_KEY' in os.environ):
         raise ValueError('Expected a public fixture and local relay')
@@ -91,7 +139,9 @@ def worker(directory, profile, bundle, case, model, endpoint, password, deadline
         if event['type'] == 'toolApproval':
             began = time.monotonic()
             req = event['request']
-            allowed = approve(case, project, req)
+            allowed = approve(case, project, req, runtime)
+            if allowed and runtime and req['name'] == 'run_command':
+                public_files(project, case)
             operation = json.dumps({k: v for k, v in req.items() if k != 'callId'}, sort_keys=True)
             fingerprint = hashlib.sha256(operation.encode()).digest()
             report['repeatedRequests'] += int(fingerprint in seen)
@@ -99,7 +149,7 @@ def worker(directory, profile, bundle, case, model, endpoint, password, deadline
             # Never retain model-supplied arguments or rejected paths.
             target = req['target'] if allowed and req['name'] != 'run_command' else None
             if allowed and req['name'] == 'run_command':
-                target = req['command']['invocation']['args']
+                target = req['command']['invocation']['args'][1 if runtime else 0:]
             report['decisions'].append([req['name'] if req['name'] in TOOLS else 'other', target, allowed])
             checkpoint()
             call('approveTool', id=1, callId=req['callId'], allow=allowed)
@@ -108,6 +158,8 @@ def worker(directory, profile, bundle, case, model, endpoint, password, deadline
             record = event['record']
             report['results'].append([record['name'] if record['name'] in TOOLS else 'other', record['status']])
             checkpoint()
+            if runtime and record['name'] == 'run_command' and record['status'] not in ('completed', 'failed'):
+                check_containers(runtime)
 
     def checkpoint():
         temporary = progress.with_suffix('.tmp')
@@ -155,7 +207,8 @@ def disposable_profile(directory):
         shutil.rmtree(profile)
 
 
-def attempt(directory, case, base, key, limits, report, bundle=BUNDLE):
+def attempt(directory, case, base, key, limits, report, bundle=BUNDLE, campaign_deadline=None, expected=None,
+            container=False):
     if not directory.is_absolute() or case not in TASKS:
         raise ValueError('Expected an absolute directory and public coding case')
     directory = directory.resolve()
@@ -164,9 +217,13 @@ def attempt(directory, case, base, key, limits, report, bundle=BUNDLE):
     directory.mkdir()
     driver = runpy.run_path(str(Path(__file__).with_name('test-daily-driver.py')))
     report['before'] = driver['seed'](directory / 'project', case)
+    if expected is not None and report['before'] != expected:
+        raise ValueError('Seed differs from the frozen project')
     report['gitBefore'] = git_digest(directory / 'project')
     start = time.monotonic()
     wall = start + limits.wall_seconds
+    if campaign_deadline is not None:
+        wall = min(wall, campaign_deadline)
     report.update(case=case, provider={}, status='invalid')
     # Only the parent holds the upstream credential. The final answer travels
     # over a private pipe for review, separately from the durable report.
@@ -174,8 +231,13 @@ def attempt(directory, case, base, key, limits, report, bundle=BUNDLE):
     stop = runpy.run_path(str(Path(__file__).with_name('run-regressions.py')))['stop_process']
     with disposable_profile(directory) as profile:
         env.update(TEMP=profile, TMP=profile, USERPROFILE=profile, LOCALAPPDATA=profile, APPDATA=profile)
+        runtime = container_node(profile, directory / 'project') if container else None
+        if runtime:
+            env['PATH'] = str(Path(profile) / 'cli') + os.pathsep + env['PATH']
+            report['nodeRuntime'] = NODE_IMAGE
+            report['containerLabel'] = runtime['label']
         with relay(base, key, limits, wall, report['provider']) as (endpoint, password, deadline):
-            args = [str(directory), profile, str(bundle), case, limits.model, endpoint, password, deadline]
+            args = [str(directory), profile, str(bundle), case, limits.model, endpoint, password, deadline, runtime]
             with subprocess.Popen([sys.executable, '-B', '-E', '-s', __file__], cwd=ROOT, env=env,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                   start_new_session=os.name != 'nt') as child:
@@ -188,6 +250,8 @@ def attempt(directory, case, base, key, limits, report, bundle=BUNDLE):
                     if child.poll() is None:
                         stop(child)
                     report['wallSeconds'] = time.monotonic() - start
+                    if runtime:
+                        check_containers(runtime)
                     progress = directory / 'progress.json'
                     if progress.exists():
                         report.update(json.loads(progress.read_text(encoding='utf-8')))

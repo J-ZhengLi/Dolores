@@ -130,12 +130,15 @@ class RelayTest(unittest.TestCase):
         self.assertFalse(self.server.received)
         self.assertEqual(self.report['stop'], 'deadline')
 
-    def native(self, case, actions, limits=LIMITS):
+    def script(self, actions, answer):
         for n, (name, args) in enumerate(actions):
             call = {'index': 0, 'id': f'call-{n}', 'type': 'function',
                     'function': {'name': name, 'arguments': json.dumps(args)}}
             self.chunk({'tool_calls': [call]}, 'tool_calls')
-        self.chunk({'content': 'private-answer'}, 'stop')
+        self.chunk({'content': answer}, 'stop')
+
+    def native(self, case, actions, limits=LIMITS):
+        self.script(actions, 'private-answer')
         with TemporaryDirectory(dir=ROOT / 'output') as directory:
             path = Path(directory) / 'attempt'
             driver = runpy.run_path(str(Path(__file__).with_name('test-daily-driver.py')))

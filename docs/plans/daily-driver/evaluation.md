@@ -214,6 +214,47 @@ other requests, downloads and service workers. M2 reuses its profile across
 one browser restart. Keep the original file URL mode for trusted scripted
 controls only. R1 and final claims on every case still need factual review.
 
+### Rehearse a comparison
+
+Use the normal Windows build that produced the scripted matrix. Run this
+credential-free check with a fresh destination after the isolated controls.
+
+```powershell
+python scripts/test-daily-driver-campaign.py --matrix "$PWD/output/dd-baseline" --directory "$PWD/output/dd-rehearsal"
+```
+
+The [campaign](../../../scripts/daily_driver_campaign.py) fixes the build
+and driver hashes, project digests, order and per-attempt allowances before
+the first request. It allocates at most one allowance per slot and checks
+elapsed time against both clocks. It refuses to reuse a directory or advance
+past a missing receipt or retained profile. Inspect these before recovery.
+Never erase an attempt to repeat it. When both builds are available, pair
+each baseline slot with the corresponding candidate slot.
+
+The rehearsal supplies scripted actions on loopback for both repetitions of
+all ten cases. Inspect `manifest.json`, each slot's `report.json` and
+`summary.json`. R1 requires factual review and the other nine case results
+come from isolated checks. All twenty final claim reviews remain open.
+This command never contacts a live provider.
+
+**Command environment.** Both comparison builds use a private Node CLI on
+the bridge child's PATH. Windows runs the trusted launcher. The reviewed
+project command and its children run in the pinned Node 24.22.3 Linux image
+with the original arguments, no external network and only the disposable
+project mounted. The Git directory is masked. Each container has a 20-second
+command limit and a unique attempt label for cleanup. Review rejects direct
+host Node, inherited variables, added arguments and requests for a different
+isolation mode. No launcher is installed on the user's PATH. The independent
+judge receives a separate copy over stdin.
+
+Keep this configuration distinct from Windows Node 26 and the direct LPAC
+probe above. In the first rehearsal both M5 attempts paused. The frozen
+`check.cjs` starts a second Node process with default pipes. It hit the
+[known isolated child-process limitation](../everyday-harness/eh05.md)
+even though the saved export passed the independent checks. Preserve those
+failures. The comparison configuration keeps the same project and tests
+without changing Windows grants or attributing container results to LPAC.
+
 ## Scoring
 
 Run `python scripts/test-daily-driver-score.py -v` to check the

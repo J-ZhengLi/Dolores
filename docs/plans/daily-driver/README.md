@@ -119,7 +119,9 @@ the evidence. Revisit the owning phase if a later journey exposes a regression.
   The scripted driver and aggregate reports are in place. The [single-attempt
   checks](evaluation.md#bounded-attempt-checks) exercise the Windows bridge
   and provider limits on loopback. The isolated Node and Edge judges pass
-  their controls. Campaign execution and independent review remain open.
+  their controls. A [campaign rehearsal](evaluation.md#rehearse-a-comparison)
+  exercises both repetitions offline. Live execution and independent review
+  remain open.
 - [x] **DD0.4** Run the baseline before product fixes. Report the first failing
   step, observed effect, reproducibility, responsible layer and smallest regression
   for each failure. Separate product, model, provider, driver and environment
