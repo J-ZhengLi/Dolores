@@ -110,8 +110,10 @@ carry no permission. File labels can be shortened and older changes can
 fall out of the last 24 work items. Inspect full receipts and current files
 before acting. Fill spare room with recent receipts and present the selected
 records in their original order. Mark shortened fields and omitted records.
-Keep short literal commands
-exact. Oversized commands are explicitly marked previews and must not be
+For an unresolved check with a shortened result, include separate stdout
+and stderr excerpts of up to 512 bytes each within the same overall limit.
+This keeps command metadata from displacing the failure message.
+Keep short literal commands exact. Oversized commands are explicitly marked previews and must not be
 reconstructed or executed from truncated text. Large partial replies also become
 marked previews. Original task constraints and full saved receipts stay intact;
 conversation display, Run history and exports retain the complete evidence.

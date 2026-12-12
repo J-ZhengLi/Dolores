@@ -87,6 +87,16 @@ pub(crate) fn receipt_previews(
             .filter(|(i, r)| !r.is_user_answer() && required.contains(i) == priority)
         {
             let mut item = serde_json::json!({"callId":r.call_id,"name":r.name,"target":preview(&r.target,512),"status":r.status,"content":preview(&r.content,512),"contentBytes":r.content.len(),"previewOnly":r.content.len()>512 || r.target.len()>512,"imagePartsOmitted":r.parts.len()});
+            // Command metadata can push the failing assertion out of both ends of the preview.
+            if priority && r.content.len() > 512 {
+                if let Ok(result) = serde_json::from_str::<serde_json::Value>(&r.content) {
+                    for stream in ["stderr", "stdout"] {
+                        if let Some(text) = result[stream].as_str().filter(|s| !s.is_empty()) {
+                            item[format!("{stream}Preview")] = preview(text, 512).into();
+                        }
+                    }
+                }
+            }
             for (key, value) in [("query", r.query.as_deref()), ("diff", r.diff.as_deref())] {
                 if let Some(value) = value {
                     item[key] = serde_json::json!(preview(value, 512));
@@ -232,6 +242,26 @@ mod tests {
             receipt_previews(&pause.receipts, &work, 1024).unwrap_err(),
             ANSWERS_TOO_LARGE
         );
+    }
+
+    #[test]
+    fn failed_check_previews_keep_diagnostics_between_metadata_and_noisy_output() {
+        let content = serde_json::json!({
+            "execution": "metadata ".repeat(100), "exitCode": 1, "reason": "completed",
+            "stderr": "AssertionError: -5 !== 5", "stdout": "progress 世界 ".repeat(1000),
+            "truncated": false
+        })
+        .to_string();
+        let failed = serde_json::from_value(serde_json::json!({
+            "callId":"check","name":"run_command","target":"node","status":"failed",
+            "command":{"program":"node","args":["check.cjs"]},"content":content
+        }))
+        .unwrap();
+        let evidence = receipt_previews(&[failed], &WorkSummary::default(), 4096).unwrap();
+        let item = &evidence["previews"][0];
+        assert_eq!(item["stderrPreview"], "AssertionError: -5 !== 5");
+        assert!(item["stdoutPreview"].as_str().unwrap().len() <= 512);
+        assert!(evidence.to_string().len() <= 4096);
     }
 
     #[test]

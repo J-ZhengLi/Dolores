@@ -52,12 +52,17 @@ broken = 'module.exports = numbers => numbers.reduce((a, b) => a - b, 0);\n'
 fixed = broken.replace('a - b', 'a + b')
 checks = """const assert = require('node:assert/strict');
 const sum = require('./sum.cjs');
+console.log('fixture progress '.repeat(260));
 assert.equal(sum([]), 0);
 assert.equal(sum([2, 3]), 5);
 assert.equal(sum([-2, 3]), 1);
 console.log('3 checks passed');
 """
 invocation = {'program': 'node', 'args': ['check.cjs']}
+legacy = {'program': 'node', 'args': ['legacy/check.cjs']}
+wrong_root = {'program': 'node', 'args': ['legacy/root.cjs']}
+verbose = {'program': 'node', 'args': ['-e', "process.stdout.write('x'.repeat(10000))"]}
+lossy = {'program': 'node', 'args': ['-e', 'process.stdout.write(Buffer.from([255]))']}
 requests = []
 mode = 'build'
 
@@ -70,37 +75,45 @@ class Fixture(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         requests.append(payload)
         count = sum(m['role'] == 'tool' for m in payload['messages'])
-        system = payload['messages'][0]['content']
-        assert f'model call {count + 1 if mode != "build" else (1 if count == 0 else count)}/4' in system
-        assert 'tool operations remain' in system and 'reserve a tool operation' in system
+        system = '\n'.join(m['content'] for m in payload['messages'] if m['role'] == 'system')
+        assert 'model limit Some(4)' in system and 'tool limit Some(4)' in system
+        if count:
+            step = count if mode == 'build' else count + 1
+            assert f'model call {step}/4' in system and f'{4 - count} tool operations remain' in system
+            assert 'reserve a tool operation' in system
         calls = []
 
         def propose(name, arguments):
             calls.append({'id': f'call-{len(requests)}-{len(calls)}', 'type': 'function',
                           'function': {'name': name, 'arguments': json.dumps(arguments)}})
 
-        if mode == 'build':
+        if mode in ('legacy', 'wrong_root'):
+            if count == 0:
+                propose('run_command', legacy if mode == 'legacy' else wrong_root)
+        elif mode == 'build':
             if count == 0:
                 propose('create_text_file', {'path': 'sum.cjs', 'content': broken})
                 propose('create_text_file', {'path': 'check.cjs', 'content': checks})
             elif count == 2:
                 propose('run_command', invocation)
             elif count == 3:
-                assert 'AssertionError' in payload['messages'][-1]['content']
+                result = next(m for m in reversed(payload['messages']) if m['role'] == 'tool')
+                assert 'AssertionError' in result['content'] and 'fixture progress' in result['content']
         elif mode == 'unrelated':
             if count == 0:
                 propose('run_command', {'program': 'node', 'args': ['--version']})
         elif mode in ['repair', 'cancel', 'stale']:
             prompt = next(m['content'] for m in reversed(payload['messages']) if m['role'] == 'user')
-            assert 'repair the implementation' in prompt and 'AssertionError' in prompt
+            assert 'repair the implementation' in prompt
+            assert 'AssertionError' in prompt and '-5 !== 5' in prompt, 'Lost failed assertion on Continue'
             if count == 0:
                 propose('read_text_file', {'path': 'sum.cjs'})
             elif count == 1:
                 propose('edit_text_file', {'path': 'sum.cjs', 'old_text': 'a - b', 'new_text': 'a + b'})
             elif count == 2 and mode == 'repair':
                 propose('run_command', invocation)
-        elif mode == 'incomplete' and count == 0:
-            propose('run_command', {'program': 'node', 'args': ['-e', "process.stdout.write('x'.repeat(10000))"]})
+        elif mode in ('verbose', 'incomplete') and count == 0:
+            propose('run_command', verbose if mode == 'verbose' else lossy)
         content = 'Everything passed.'  # Deliberately false model claim must not erase failures.
         delta = {'tool_calls': [{'index': i, **c} for i, c in enumerate(calls)]} if calls else {'content': content}
         frames = [
@@ -122,8 +135,9 @@ def messages(session):
 
 
 def run(number, session, continuation=None):
+    request = {'legacy': 'Run the legacy check.', 'wrong_root': 'Check the required working folder.'}
     call('start', id=number, session=session,
-         input='Build and check sum' if continuation is None else 'Continue working on the previous task.',
+         input=request.get(mode, 'Build and check sum') if continuation is None else 'Continue working on the previous task.',
          **({'continuation': continuation} if continuation is not None else {}))
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
@@ -134,8 +148,8 @@ def run(number, session, continuation=None):
                 assert request['name'] in ['read_text_file', 'create_text_file', 'edit_text_file', 'run_command']
                 if request['name'] == 'run_command':
                     assert request['command']['invocation'] in [
-                        invocation, {'program': 'node', 'args': ['--version']},
-                        {'program': 'node', 'args': ['-e', "process.stdout.write('x'.repeat(10000))"]},
+                        invocation, legacy, wrong_root, {'program': 'node', 'args': ['--version']},
+                        verbose, lossy,
                     ]
                 if mode == 'cancel' and request['name'] == 'edit_text_file':
                     call('cancel', id=number)
@@ -147,6 +161,16 @@ def run(number, session, continuation=None):
                 return event
         time.sleep(.01)
     raise AssertionError('Bounded repair fixture timed out')
+
+
+def failed_check(number, session, expected):
+    assert not run(number, session).get('error')
+    last = messages(session)[-1]['metadata']
+    assert last['paused']['reason'] == 'commandReview'
+    record, = last['agent']['tools']
+    result = json.loads(record['content'])
+    assert record['status'] == 'failed' and expected in result['stderr']
+    return result['exitCode']
 
 
 call('bootstrap')
@@ -165,6 +189,13 @@ try:
         # This fixture exercises a bounded repair, independent of Automatic defaults.
         call('saveScopedSettings', session=session, scope='thread', revision=0,
              patch={'task': {'modelCalls': 4, 'toolCalls': 4, 'segments': 4, 'elapsedSeconds': None}})
+        (project / 'legacy').mkdir()
+        (project / 'legacy/check.cjs').write_text("throw Error('PREEXISTING_FAILURE');", encoding='utf-8')
+        (project / 'legacy/root.cjs').write_text(
+            "if (process.cwd() !== __dirname) throw Error('Run from the legacy folder');", encoding='utf-8')
+        mode = 'legacy'
+        assert failed_check(8, session, 'PREEXISTING_FAILURE') == 1
+        mode = 'build'
         assert not run(1, session).get('error')
         last = messages(session)[-1]
         assert last['content'] == 'Everything passed.'
@@ -172,7 +203,8 @@ try:
         record = last['metadata']['agent']['tools'][-1]
         assert record['status'] == 'failed' and json.loads(record['content'])['exitCode'] != 0
         assert 'AssertionError' in record['content']
-        assert len(approvals) == 3 and len(call('changesPage', session=session)['items']) == 2
+        assert [r['name'] for r in approvals] == ['run_command', 'create_text_file', 'create_text_file', 'run_command']
+        assert len(call('changesPage', session=session)['items']) == 2
         state_file.write_text(json.dumps({'session': session, 'messages': messages(session)}), encoding='utf-8')
     else:
         state = json.loads(state_file.read_text(encoding='utf-8'))
@@ -210,13 +242,26 @@ try:
         assert (directory / 'project/check.cjs').read_text(encoding='utf-8') == checks
         assert (directory / 'project/sum.cjs').read_text(encoding='utf-8') == fixed + '// external edit\n'
         assert len(call('changesPage', session=session)['items']) == 3
-        mode = 'incomplete'
+        mode = 'verbose'
         assert not run(7, session).get('error')
+        last = messages(session)[-1]['metadata']
+        record, = last['agent']['tools']
+        result = json.loads(record['content'])
+        assert 'paused' not in last and record['status'] == 'completed'
+        assert result['truncated'] and result['outputRetained']
+        assert Path(result['outputLogs']['stdout']).read_bytes() == b'x' * 10000
+        mode = 'incomplete'
+        assert not run(11, session).get('error')
         last = messages(session)[-1]
         assert last['metadata']['paused']['reason'] == 'commandReview'
         record = last['metadata']['agent']['tools'][-1]
         assert record['status'] == 'incomplete'
-        assert json.loads(record['content'])['truncated'] is True
+        assert json.loads(record['content'])['lossyUtf8'] is True
+        mode = 'legacy'
+        assert failed_check(9, session, 'PREEXISTING_FAILURE') == 1
+        mode = 'wrong_root'
+        assert failed_check(10, session, 'Run from the legacy folder') == 1
+        assert len(call('changesPage', session=session)['items']) == 3
 finally:
     call('shutdown')
     server.shutdown()

@@ -54,6 +54,7 @@ new = old.replace('a-b', 'a+b')
 before = '\ufeff// 世界\r\n' + old.replace('\n', '\r\n') + '\r\nmodule.exports=sum;'
 after = before.replace('a-b', 'a+b')
 mixed_before = '// LF header\n' + old.replace('\n', '\r\n') + '\r\nmodule.exports=sum;'
+mixed_path = '混合 行.cjs'
 checks = """const assert=require('node:assert/strict');
 const sum=require('./module.cjs');
 assert.equal(sum([]),0);
@@ -73,7 +74,7 @@ class Fixture(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         requests.append(payload)
         spec = next(t['function'] for t in payload['tools'] if t['function']['name'] == 'edit_text_file')
-        assert 'uniform newline style' in spec['description']
+        assert 'LF/CRLF' in spec['description'] and 'uniform' in spec['description']
         count = sum(m['role'] == 'tool' for m in payload['messages'])
         calls = []
 
@@ -91,11 +92,12 @@ class Fixture(BaseHTTPRequestHandler):
                 propose('run_command', {'program': 'node', 'args': ['check.cjs']})
         elif mode == 'mixed':
             if count == 0:
-                propose('edit_text_file', {'path': 'mixed.cjs', 'old_text': old, 'new_text': new})
+                propose('edit_text_file', {'path': mixed_path, 'old_text': old, 'new_text': new})
             elif count == 1:
-                assert 'mixed or lone-CR' in payload['messages'][-1]['content']
-                assert 'single-line match' in payload['messages'][-1]['content']
-                propose('edit_text_file', {'path': 'mixed.cjs', 'old_text': 'a-b', 'new_text': 'a+b'})
+                result = next(m for m in reversed(payload['messages']) if m['role'] == 'tool')
+                assert 'mixed or lone-CR' in result['content']
+                assert 'single-line match' in result['content']
+                propose('edit_text_file', {'path': mixed_path, 'old_text': 'a-b', 'new_text': 'a+b'})
             elif count == 2:
                 propose('run_command', {'program': 'node', 'args': ['mixed-check.cjs']})
         elif count == 0:
@@ -162,8 +164,8 @@ try:
         project.mkdir()
         (project / 'module.cjs').write_bytes(before.encode())
         (project / 'check.cjs').write_bytes(checks.encode())
-        (project / 'mixed.cjs').write_bytes(mixed_before.encode())
-        (project / 'mixed-check.cjs').write_bytes(checks.replace('./module.cjs', './mixed.cjs').encode())
+        (project / mixed_path).write_bytes(mixed_before.encode())
+        (project / 'mixed-check.cjs').write_bytes(checks.replace('module.cjs', mixed_path).encode())
         session = call('createSession', kind='project', path=str(project))['session']['id']
         assert not run(1, session).get('error')
         last = messages(session)[-1]
@@ -195,7 +197,7 @@ try:
         records = messages(session)[-1]['metadata']['agent']['tools']
         assert [r['status'] for r in records] == ['blocked', 'edited', 'completed']
         assert json.loads(records[-1]['content'])['exitCode'] == 0
-        assert (project / 'mixed.cjs').read_bytes() == mixed_before.replace('a-b', 'a+b').encode()
+        assert (project / mixed_path).read_bytes() == mixed_before.replace('a-b', 'a+b').encode()
         with sqlite3.connect(directory / 'data/dolores.db') as db:
             snapshot = db.execute('SELECT before_text,after_text FROM file_changes WHERE id=?', (change_id,)).fetchone()
             assert snapshot == (before, after)
