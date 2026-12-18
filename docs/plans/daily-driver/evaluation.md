@@ -117,7 +117,9 @@ python scripts/run-regressions.py --case coding-repair --case exact-edits --case
 
 Build the product with `python scripts/desktop.py build`. For a baseline rerun,
 use the normal bundle built from `ab76643` with the same driver version on both
-builds. Check the recorded DLL hash against the intended build. The checkout ID
+builds. Run the same command from the driver's checkout and supply
+`--bundle` with the absolute path to the pre-fix Windows Release folder.
+Check the recorded DLL hash against the intended build. The checkout ID
 alone does not prove the bundle's origin. Use a new directory per attempt.
 The controls, R5 and M2 require Edge and the repository's pinned
 `adapters/browser/node_modules/playwright-core`. If missing, run the Windows

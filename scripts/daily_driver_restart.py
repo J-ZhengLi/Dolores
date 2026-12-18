@@ -112,9 +112,9 @@ def continue_after_limit(host, identity, report):
                              continuation=last['id'])['ok'], 'source reused')
 
 
-def first_host(directory, case, endpoint):
+def first_host(directory, case, endpoint, bundle):
     project = directory / 'project'
-    host = NativeHost(directory)
+    host = NativeHost(directory, bundle)
     call = host.call
     connect(host, endpoint)
     session = call('createSession', kind='project', path=str(project))['session']['id']
@@ -177,8 +177,8 @@ def first_host(directory, case, endpoint):
         host.close()
 
 
-def reopen(directory, case, endpoint, report):
-    process = multiprocessing.get_context('spawn').Process(target=first_host, args=(directory, case, endpoint))
+def reopen(directory, case, endpoint, report, bundle):
+    process = multiprocessing.get_context('spawn').Process(target=first_host, args=(directory, case, endpoint, bundle))
     with subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(60)']) as unrelated:
         try:
             process.start()
@@ -193,7 +193,7 @@ def reopen(directory, case, endpoint, report):
             unrelated.terminate()
     identity = json.loads((directory / 'source.json').read_text())
     session = identity['session']
-    host = NativeHost(directory)
+    host = NativeHost(directory, bundle)
     call = host.call
     try:
         connect(host, endpoint)

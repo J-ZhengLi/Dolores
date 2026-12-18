@@ -271,7 +271,7 @@ def controls(directory, judge_case=judge, cases=None):
     print(f'Accepted {len(negatives)} references and rejected {sum(map(len, negatives.values()))} negative controls.')
 
 
-def run(directory, variant):
+def run(directory, variant, bundle):
     case = {'I1-persistent': 'I1', 'M1-goal': 'M1', 'I5-stop': 'I5'}.get(variant, variant)
     persistent = variant.endswith('-persistent')
     project = directory / 'project'
@@ -283,7 +283,7 @@ def run(directory, variant):
         'driverSha256': {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                          for p in (Path(__file__), Path(__file__).with_name('daily_driver_cases.py'),
                                    Path(daily_driver_restart.__file__), OFFLINE)},
-        'bridgeSha256': hashlib.sha256((BUNDLE / 'dolores_flutter_bridge.dll').read_bytes()).hexdigest(),
+        'bridgeSha256': hashlib.sha256((bundle / 'dolores_flutter_bridge.dll').read_bytes()).hexdigest(),
         'windows': platform.version(), 'python': platform.python_version(),
         'node': subprocess.check_output(['node', '--version'], text=True).strip(),
         'before': before, 'deadlineSeconds': 60, 'approvals': [], 'results': [],
@@ -430,7 +430,7 @@ def run(directory, variant):
             endpoint = f'http://127.0.0.1:{server.server_port}/v1'
             if case in ('I3', 'I4', 'I5'):
                 report['status'] = 'failed'
-                daily_driver_restart.reopen(directory, case, endpoint, report)
+                daily_driver_restart.reopen(directory, case, endpoint, report, bundle)
                 if case == 'I3':
                     check(report.get('interruptions') == 1 and report.get('summaries') == 1, 'missing summary retry')
                     check(report['recoveredBytes'] < report['rejectedBytes'], 'context did not shrink')
@@ -440,7 +440,7 @@ def run(directory, variant):
                 check(changed == CASES[case].changed, f'unexpected restart diff: {changed}')
                 report['status'] = 'passed'
                 return
-            host = NativeHost(directory)
+            host = NativeHost(directory, bundle)
             call = host.call
             daily_driver_restart.connect(host, endpoint)
             session = call('createSession', kind='project', path=str(project))['session']['id']
@@ -535,18 +535,19 @@ def run(directory, variant):
                 host.close()
 
 
-def matrix(directory):
+def matrix(directory, bundle):
     runner = runpy.run_path(str(Path(__file__).with_name('run-regressions.py')))
     logs = directory / 'logs'
     logs.mkdir()
     cases = ['controls', *CASES, 'I1-persistent']
-    app = BUNDLE / 'dolores_flutter.exe'
+    app = bundle / 'dolores_flutter.exe'
     report = {'mode': 'DD0 scripted bridge, existing Windows bundle', 'expectedSteps': len(cases),
               'steps': [], 'appSha256': hashlib.sha256(app.read_bytes()).hexdigest(), 'liveRequests': 0}
     for case in cases:
         dest = directory / case
         step = runner['run_step'](case, [sys.executable, '-B', str(Path(__file__).resolve()), case,
-                                        '--directory', str(dest)], ROOT, logs, 90 if case == 'controls' else 60)
+                                          '--directory', str(dest), '--bundle', str(bundle)],
+                                  ROOT, logs, 90 if case == 'controls' else 60)
         report['steps'].append(step)
         if case != 'controls':
             try:
@@ -573,17 +574,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('case', choices=['matrix', 'controls', *CASES, 'I1-persistent', 'M1-goal', 'I5-stop'])
     parser.add_argument('--directory', required=True, type=Path)
+    parser.add_argument('--bundle', type=Path, default=BUNDLE, help='Trusted Windows Release folder to exercise')
     args = parser.parse_args()
     directory = args.directory.resolve()
     check(args.directory.is_absolute() and (ROOT / 'output') in directory.parents,
           'Use a fresh absolute directory beneath output/')
     directory.mkdir(parents=True, exist_ok=False)
     if args.case == 'matrix':
-        raise SystemExit(0 if matrix(directory) else 1)
+        raise SystemExit(0 if matrix(directory, args.bundle.resolve()) else 1)
     if args.case == 'controls':
         controls(directory)
         return
-    run(directory, args.case)
+    run(directory, args.case, args.bundle.resolve())
 
 
 if __name__ == '__main__':

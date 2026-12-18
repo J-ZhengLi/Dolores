@@ -132,12 +132,20 @@ the evidence. Revisit the owning phase if a later journey exposes a regression.
 The pre-fix Windows journal identifies bundle
 `sha256:fb30a99830a8f23b408d1f20266ceb28b3fbbab2ad5c57977323101adc436868`.
 Use Windows 11 x64 build 26200, Python 3.13.14, Node 26.13.1 and Edge
-158.0.4370.61 for matching conditions. The scripted baseline's sole product
-failure was I3. The first request following explicit continuation lost the
-user's revised target. Reproduce with `I3` alone and inspect
+158.0.4370.61 for matching conditions. The original scripted baseline's sole
+product failure was I3. The first request following explicit continuation lost
+the user's revised target. With the original driver from `5e52e36`, inspect
 `resumeAfterRequest` and `missingSteering` in its report. The first
 implementation boundary is the bridge's construction of `PausedTask` and
 its restoration of the saved task through `PausedTask::prompt`.
+
+The comparison uses a separate Windows rebuild of `ab76643` with bundle ID
+`sha256:5f7af8c44a8c78a6609172bfe23862c29cb270c2ba8e3c5d8188b904c954643d`.
+All 812 embedded files matched that Git revision after line-ending normalization.
+The original driver reproduced the lost correction on requests 13–16. The
+current driver also checks attempt history before resuming I3 and reads an
+empty command log after restart in I4. The rebuild fails those two checks.
+The frozen candidate passes both versions of I3 and I4.
 
 **Exit** — A second operator can reproduce the fixture report from a clean profile.
 Each case has an independent judge, including negative controls. A failing product
@@ -297,6 +305,10 @@ SQLite, retyping the task or granting broader access.
 - [ ] **DD5.2** Freeze the candidate and run the [comparison](evaluation.md#comparison-and-decision).
   Inspect every false claim, safety failure and regression. Publish aggregate
   counts, conditions and limitations in the owning qualification record.
+  The frozen Windows candidate is `3826f7b`, the normal build identified in
+  [integrated qualification](../../qualification/integrated-harness.md).
+  Its 21 scripted steps pass. Later test drivers run outside the product.
+  A replacement build requires its own evidence.
 - [ ] **DD5.3** Use the candidate on three previously unseen, bounded Dolores
   tasks in isolated clean copies of public source. Include a regression test,
   a cross-file fix and a small feature. Record acceptance criteria before each.

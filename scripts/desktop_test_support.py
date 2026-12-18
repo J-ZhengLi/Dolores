@@ -24,7 +24,8 @@ class NativeHost:
         directory=Path(directory).resolve()
         if not directory.is_relative_to(ROOT/'output'):raise ValueError('Disposable output/ directory required')
         os.environ['DOLORES_DATA_DIR']=str(directory/'data');os.environ['DOLORES_GLOBAL_SKILLS_DIR']=str(directory/'skills')
-        self.loader=os.add_dll_directory(str(BUNDLE));self.native=ctypes.CDLL(str((host or BUNDLE)/'dolores_flutter_bridge.dll'))
+        bundle=(host or BUNDLE).resolve()
+        self.loader=os.add_dll_directory(str(bundle));self.native=ctypes.CDLL(str(bundle/'dolores_flutter_bridge.dll'))
         self.native.dolores_call.argtypes=[ctypes.c_void_p,ctypes.c_size_t];self.native.dolores_call.restype=ctypes.c_void_p;self.native.dolores_free.argtypes=[ctypes.c_void_p]
     def envelope(self,command,**fields):
         data=json.dumps({'command':command,**fields}).encode();buffer=ctypes.create_string_buffer(data);pointer=self.native.dolores_call(buffer,len(data))
