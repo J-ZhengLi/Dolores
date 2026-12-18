@@ -823,16 +823,24 @@ results. Correct the cause or give a narrower instruction. **Continue** keeps
 a declined command declined even if the model switches between direct and
 supervised execution. Send a new request if you want to reconsider the command.
 
-Open **Activity → Earlier tasks** and select the latest interrupted, stopped,
-failed or paused run. Review recent file changes and command outcomes. If an
-action may have run, inspect Changes and the affected files or service before
-trying again. Expand **Checkpoint details** for the proposed operations and
-the last recorded event.
+After a restart, the chat can look empty and your original request can appear
+in the composer even if Dolores already changed files. Before sending it again,
+open **Activity → Earlier tasks** and select the interrupted, stopped, failed
+or paused run. Review recent file changes and command outcomes. Expand
+**Checkpoint details** for the proposed operations and the last recorded event.
+If an action may have run, check **Changes** and the affected files or service.
 
-**Prepare resume draft** puts a recovery request in an empty composer. It
-keeps newer text and attachments intact if the composer changes while loading.
-Sending the draft starts fresh work with current settings. Earlier tool calls
-are never replayed automatically. Large checkpoints need a smaller scoped request.
+To continue from the saved results, choose **Prepare resume draft**. This
+requires an empty composer. If the original request is still there, close
+**Earlier tasks** and **Chat details**, save any text or attachments you want
+to keep, then clear the composer. Return to the same run and choose
+**Prepare resume draft** again. Close **Chat details** to review the draft.
+
+Preparing the draft sends nothing and preserves newer text or attachments
+added while it loads. Check that the draft describes what remains before you
+send it. Sending starts fresh work with current settings. Dolores does not
+automatically replay earlier tool calls. For a large checkpoint, ask for a
+smaller step.
 
 Drafts in saved chats are kept locally after a short typing pause. Failed sends and interrupted submitted messages can be restored after restart. Save failures keep the text visible; copy it or edit again to retry. The newest keystrokes within the short debounce interval may not survive a crash.
 
