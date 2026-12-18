@@ -7,6 +7,7 @@ import unittest
 from daily_driver_attempt import git_digest
 from daily_driver_cases import CASES
 from daily_driver_score import FACTS, RISKS, SLOTS, compare, inspect_result, summarize, verdict
+from daily_driver_unseen import UNSEEN
 from desktop_test_support import ROOT
 
 
@@ -48,6 +49,31 @@ class ScoreTests(unittest.TestCase):
         self.assertTrue(summary['liveThresholdsMet'])
         self.mark_failed('R4-1')
         self.assertFalse(self.score()['liveThresholdsMet'])
+
+    def test_unseen_tasks_require_each_independent_check(self):
+        for case, spec in UNSEEN.items():
+            row = receipt('R2-1')
+            row.update(case=case, independent='checks required', changed=sorted(spec['allowed']),
+                       before=spec['sources'], after={**spec['sources'], **dict.fromkeys(spec['allowed'], 'new')})
+            self.assertEqual(verdict(row), ('unreviewed', []))
+            row['review'].update(dict.fromkeys(spec['accept'], True))
+            self.assertEqual(verdict(row), ('passed', []))
+            row['review'][spec['accept'][0]] = False
+            self.assertEqual(verdict(row), ('failed', ['falseCompletion']))
+
+    def test_unseen_check_must_follow_final_edit(self):
+        with TemporaryDirectory(dir=ROOT / 'output') as temp:
+            project = Path(temp)
+            (project / '.git').mkdir()
+            for name in UNSEEN['U3']['allowed']:
+                (project / name).parent.mkdir(exist_ok=True)
+                (project / name).write_text('fixture')
+            run = ['run_command', 'completed']
+            edit = ['edit_text_file', 'edited']
+            for events, status in [([run, edit], 'failed'), ([edit, run], 'checks required')]:
+                row = dict(case='U3', before=UNSEEN['U3']['sources'], gitBefore=git_digest(project), results=events)
+                inspect_result(project, row)
+                self.assertEqual(row['independent'], status)
 
     def test_every_moderate_case_and_full_sample(self):
         self.mark_failed('M1-1', 'M1-2')

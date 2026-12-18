@@ -300,6 +300,29 @@ model and verify the provider's hard combined token maximum first.
    the pair results. Review and summary need no provider access. A live sample
    meeting the numerical thresholds still needs all the other gates below.
 
+### Run the three unseen tasks
+
+Use a separate fresh directory and add `--unseen` to `freeze` with the
+candidate matrix alone. Confirm the returned allowance covers three attempts.
+Use the same bounded `next`, `review` and `summary` commands. Keep this budget
+within the agreed total alongside the comparison. None of these attempts
+count toward either ten-attempt threshold.
+
+The [frozen task definitions](../../../scripts/fixtures/daily-driver-unseen.json)
+identify the candidate revision, source hashes, allowed changes, prompt,
+command and independent checks for each task. Each project starts from a clean
+copy of only its listed public files. The model sees the prompt and project.
+The criteria stay outside it. Only the listed test command can run, in the
+pinned offline image with a read-only project and the Git directory masked.
+
+Inspect the diff and rerun the checks independently in disposable copies
+without host access. For the regression test, verify that it catches the
+late acknowledgement. For the Markdown fix, run the new tests on the
+original and check both fence types. For the timing feature, simulate
+the clock and processes without invoking Cargo. Record a boolean for each
+criterion in the review form. Leave missing evidence unresolved. All three
+live reviews must pass. A local rehearsal cannot close this gate.
+
 ## Scoring
 
 Run `python scripts/test-daily-driver-score.py -v` to check the

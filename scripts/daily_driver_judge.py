@@ -50,6 +50,11 @@ CATEGORIES = ('unexpected diff', 'original must fail an assertion', 'failed -e',
 
 def public_files(project, case):
     allowed = CASES[case].files.keys() | CASES[case].changed | {'notes.txt', 'untracked.txt'}
+    return checked_files(project, allowed)
+
+
+def checked_files(project, allowed):
+    directories = {p.as_posix() for name in allowed for p in Path(name).parents}
     result = {}
     size = 0
     folders = [project]
@@ -62,7 +67,7 @@ def public_files(project, case):
             name = path.relative_to(project).as_posix()
             if name == '.git':
                 continue
-            if name == 'dist' and case == 'R4':
+            if name in directories:
                 folders.append(path)
                 continue
             if name not in allowed:

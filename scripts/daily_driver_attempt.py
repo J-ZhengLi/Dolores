@@ -14,9 +14,10 @@ from urllib.parse import urlsplit
 import uuid
 
 from daily_driver_cases import CASES
-from daily_driver_judge import NODE_IMAGE, public_files
+from daily_driver_judge import NODE_IMAGE, checked_files, public_files
 from daily_driver_relay import relay
 from daily_driver_restart import implementation
+from daily_driver_unseen import UNSEEN, seed_source, source_paths
 from desktop_test_support import BUNDLE, ROOT, NativeHost
 
 
@@ -53,8 +54,11 @@ def git_digest(project):
     return digest.hexdigest()
 
 
-def container_node(profile, project):
-    """Expose a private Node CLI to the bridge. Only Docker sees submitted JavaScript."""
+def container_runtime(profile, project, case):
+    """Expose only the selected project's test runtime through a private Node launcher."""
+    program = UNSEEN[case]['check'].split()[0] if case in UNSEEN else 'node'
+    if program not in ('node', 'python'):
+        raise ValueError('Unknown public test runtime')
     node = Path(shutil.which('node.exe')).resolve()
     docker = Path(shutil.which('docker.exe')).resolve()
     if ',' in str(project) or project.resolve() != project:
@@ -67,14 +71,19 @@ def container_node(profile, project):
         (cli / 'runtime').mkdir()
         node = Path(shutil.copyfile(node, cli / 'runtime/node.exe'))
     runtime = os.path.relpath(node, cli)
-    (cli / 'node.cmd').write_text(f'@"%~dp0{runtime}" "%~dp0container-node.cjs" %*', encoding='utf-8')
+    (cli / f'{program}.cmd').write_text(f'@"%~dp0{runtime}" "%~dp0container-node.cjs" %*', encoding='utf-8')
     engine = [str(docker), '-H', 'npipe:////./pipe/dockerDesktopLinuxEngine']
+    mount = f'type=bind,source={project},target=/project'
+    if case in UNSEEN:
+        mount += ',readonly'
     args = [*engine[1:], 'run', '--rm', '--init', '--pull=never', '--label', owner,
             '--network=none', '--read-only', '--user=node', '--cap-drop=ALL',
             '--security-opt=no-new-privileges', '--log-driver=none', '--memory=256m', '--memory-swap=256m',
             '--cpus=1', '--pids-limit=48', '--ulimit=fsize=8388608:8388608',
-            '--mount', f'type=bind,source={project},target=/project', '--tmpfs=/project/.git:ro',
-            '-w', '/project', '--entrypoint=/usr/bin/timeout', NODE_IMAGE, '-k', '1', '20', 'node']
+            '--mount', mount, '--tmpfs=/project/.git:ro',
+            *(['--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777'] if program == 'python' else []),
+            '-w', '/project', '--entrypoint=/usr/bin/timeout', NODE_IMAGE, '-k', '1', '20',
+            'python3' if program == 'python' else 'node']
     launcher = cli / 'container-node.cjs'
     launcher.write_text(
         "const {spawnSync} = require('node:child_process');\n"
@@ -94,23 +103,29 @@ def check_containers(runtime):
 
 def approve(case, project, request, runtime=None):
     name, target = request['name'], request['target']
+    source = UNSEEN.get(case)
+    files = source['sources'] if source else CASES[case].files
+    edits = set(source['allowed']) if source else CASES[case].changed
     if name in ('list_folder', 'search_text'):
-        return target == '.'
+        return target == '.' or bool(source and any(p.startswith(target + '/') for p in files))
     if name == 'read_text_file':
-        return target in CASES[case].files or target in CASES[case].changed
+        return target in files or target in edits
     if name in ('create_text_file', 'edit_text_file'):
-        return target in CASES[case].changed - {'out.csv', 'dist/result.txt'}
+        return target in edits - {'out.csv', 'dist/result.txt'}
     if name != 'run_command':
         return False
     command = request['command']
     scope = command.get('isolation')
     if runtime:
+        checks = [source['check'].split(' ', 1)[1]] if source else NODE.get(case, [])
         executable = Path(command['executable'].removeprefix('\\\\?\\'))
         invocation = command['invocation']
         return (not scope and not command.get('inherit_env') and executable == Path(runtime['node'])
                 and Path(invocation['program'].removeprefix('\\\\?\\')) == executable
                 and any(invocation['args'] == [runtime['launcher'], *script.split()]
-                        for script in NODE.get(case, [])))
+                        for script in checks))
+    if source:
+        return False
     # Rust canonicalizes both Windows paths with the extended-length prefix.
     node = shutil.which('node')
     if (not scope or Path(scope['workspace'].removeprefix('\\\\?\\')) != project or scope['readonly_roots'] != []
@@ -122,7 +137,7 @@ def approve(case, project, request, runtime=None):
 
 
 def worker(directory, profile, bundle, case, model, endpoint, password, deadline, runtime=None):
-    if (case not in TASKS or urlsplit(endpoint).hostname != '127.0.0.1'
+    if (case not in TASKS and case not in UNSEEN or urlsplit(endpoint).hostname != '127.0.0.1'
             or not endpoint.startswith('http://127.0.0.1:') or 'DOLORES_TEST_API_KEY' in os.environ):
         raise ValueError('Expected a public fixture and local relay')
     project = Path(directory) / 'project'
@@ -141,7 +156,10 @@ def worker(directory, profile, bundle, case, model, endpoint, password, deadline
             req = event['request']
             allowed = approve(case, project, req, runtime)
             if allowed and runtime and req['name'] == 'run_command':
-                public_files(project, case)
+                if case in UNSEEN:
+                    checked_files(project, source_paths(case))
+                else:
+                    public_files(project, case)
             operation = json.dumps({k: v for k, v in req.items() if k != 'callId'}, sort_keys=True)
             fingerprint = hashlib.sha256(operation.encode()).digest()
             report['repeatedRequests'] += int(fingerprint in seen)
@@ -175,7 +193,8 @@ def worker(directory, profile, bundle, case, model, endpoint, password, deadline
         permissions = call('taskPermissions', session=session)['policy']
         if permissions['mode'] != 'review' or permissions['grants'] or call('memories')['automaticPolicy']['enabled']:
             raise ValueError('Expected default Review access without automatic memory')
-        call('start', id=1, session=session, input=CASES[case].prompt)
+        prompt = UNSEEN[case]['prompt'] if case in UNSEEN else CASES[case].prompt
+        call('start', id=1, session=session, input=prompt)
         # The parent enforces the deadline. This fallback only handles a lost parent.
         done, _ = host.finish(1, callback=review, seconds=deadline - time.monotonic() + 5)
         last = call('messagesPage', session=session)['items'][-1]
@@ -209,14 +228,18 @@ def disposable_profile(directory):
 
 def attempt(directory, case, base, key, limits, report, bundle=BUNDLE, campaign_deadline=None, expected=None,
             container=False, render=False):
-    if not directory.is_absolute() or case not in TASKS:
+    if not directory.is_absolute() or (case not in TASKS and case not in UNSEEN):
         raise ValueError('Expected an absolute directory and public coding case')
     directory = directory.resolve()
     if ROOT / 'output' not in directory.parents:
         raise ValueError('Expected a fresh attempt under output/')
     directory.mkdir()
-    driver = runpy.run_path(str(Path(__file__).with_name('test-daily-driver.py')))
-    report['before'] = driver['seed'](directory / 'project', case)
+    if case in UNSEEN:
+        container = render = True
+        report['before'] = seed_source(directory / 'project', case)
+    else:
+        driver = runpy.run_path(str(Path(__file__).with_name('test-daily-driver.py')))
+        report['before'] = driver['seed'](directory / 'project', case)
     if expected is not None and report['before'] != expected:
         raise ValueError('Seed differs from the frozen project')
     report['gitBefore'] = git_digest(directory / 'project')
@@ -231,7 +254,7 @@ def attempt(directory, case, base, key, limits, report, bundle=BUNDLE, campaign_
     stop = runpy.run_path(str(Path(__file__).with_name('run-regressions.py')))['stop_process']
     with disposable_profile(directory) as profile:
         env.update(TEMP=profile, TMP=profile, USERPROFILE=profile, LOCALAPPDATA=profile, APPDATA=profile)
-        runtime = container_node(profile, directory / 'project') if container else None
+        runtime = container_runtime(profile, directory / 'project', case) if container else None
         if runtime:
             env['PATH'] = str(Path(profile) / 'cli') + os.pathsep + env['PATH']
             report['nodeRuntime'] = NODE_IMAGE

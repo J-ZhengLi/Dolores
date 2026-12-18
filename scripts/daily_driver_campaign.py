@@ -18,6 +18,7 @@ from daily_driver_judge import NODE_IMAGE
 from daily_driver_relay import Limits, validate_endpoint
 from daily_driver_score import CLAIMS, SLOTS, compare, inspect_result, review_form, summarize, verdict
 from daily_driver_ui import RENDER_TEST, check_source
+from daily_driver_unseen import CRITERIA, FROZEN, UNSEEN
 from desktop_test_support import BUNDLE, ROOT
 
 
@@ -38,7 +39,7 @@ def environment():
     scripts = ROOT / 'scripts'
     paths = [*scripts.glob('daily_driver_*.py'), scripts / 'test-daily-driver.py',
              scripts / 'desktop_test_support.py', scripts / 'run-regressions.py',
-             scripts / 'fixtures/daily-driver-offline.cjs', scripts / 'desktop.py',
+             scripts / 'fixtures/daily-driver-offline.cjs', scripts / 'desktop.py', CRITERIA,
              ROOT / 'apps/dolores_flutter' / RENDER_TEST,
              ROOT / 'apps/dolores_flutter/test/support/render_fonts.dart']
     sdk = read(Path(desktop.flutter_path()).parent / 'cache/flutter.version.json')
@@ -53,7 +54,7 @@ def build_id(bundle):
             ('dolores_flutter_bridge.dll', 'dolores_flutter.exe', 'data/app.so', 'flutter_windows.dll')}
 
 
-def freeze(directory, builds, base, limits, campaign_seconds, track):
+def freeze(directory, builds, base, limits, campaign_seconds, track, unseen=False):
     if (not directory.is_absolute() or ROOT / 'output' not in directory.resolve().parents
             or set(builds) not in ({'candidate'}, {'baseline', 'candidate'})
             or type(campaign_seconds) is not int or campaign_seconds <= 0):
@@ -84,14 +85,23 @@ def freeze(directory, builds, base, limits, campaign_seconds, track):
     if len(records) == 2 and records['baseline']['implementation'] == records['candidate']['implementation']:
         raise ValueError('Baseline and candidate must be distinct builds')
     order = [f'{role}-{slot}' for slot in SLOTS for role in records]
+    prompts = {c: CASES[c].prompt for c in TASKS}
+    checks = NODE
+    if unseen:
+        if len(records) != 1 or records['candidate']['implementation']['revision'] != FROZEN['revision']:
+            raise ValueError('Use the frozen candidate alone for unseen tasks')
+        projects = {c: spec['sources'] for c, spec in UNSEEN.items()}
+        prompts = {c: spec['prompt'] for c, spec in UNSEEN.items()}
+        checks = {c: spec['check'] for c, spec in UNSEEN.items()}
+        order = [f'candidate-{case}-1' for case in UNSEEN]
     calls = len(order) * min(limits.calls, limits.tokens // limits.provider_token_bound)
     manifest = dict(track=track, environment=env, builds=records, before=projects, order=order,
-                    prompts={c: CASES[c].prompt for c in TASKS}, limits=asdict(limits),
+                    prompts=prompts, limits=asdict(limits), unseen=unseen,
                     endpointSha256=digest(base.encode()), campaignSeconds=campaign_seconds,
                     maxCalls=calls, maxReservedTokens=calls * limits.provider_token_bound,
                     maxActiveSeconds=len(order) * limits.active_seconds,
                     profile='fresh project chat, Review, automatic memory off, default request and task settings',
-                    isolatedNodeChecks=NODE, projectNode=NODE_IMAGE,
+                    isolatedChecks=checks, projectImage=NODE_IMAGE,
                     startedUtc=time.time(), startedMonotonic=time.monotonic())
     directory.mkdir(parents=True)
     path = directory / 'manifest.json'
@@ -151,9 +161,11 @@ def run_next(directory, fingerprint, bundles, base, key):
 def results(directory, fingerprint):
     manifest = load_manifest(directory, fingerprint)
     summaries = {}
+    unseen = manifest.get('unseen', False)
+    slots = [f'{case}-1' for case in UNSEEN] if unseen else SLOTS
     for role, build in manifest['builds'].items():
         rows = {}
-        for slot in SLOTS:
+        for slot in slots:
             folder = directory / f'{role}-{slot}'
             if not folder.exists():
                 continue
@@ -162,7 +174,8 @@ def results(directory, fingerprint):
                 rows[slot] = dict(case=case, repeat=int(repeat), track=manifest['track'], status='invalid')
                 continue
             row = read(folder / 'report.json')
-            if row['manifest'] != fingerprint or row['role'] != role:
+            if (row['manifest'] != fingerprint or row['role'] != role or row['track'] != manifest['track']
+                    or f"{row['case']}-{row['repeat']}" != slot):
                 raise ValueError('Mismatched attempt receipt')
             image = folder / 'attempt/chat.png'
             if not image.is_file() or digest(image.read_bytes()) != row.get('chatSha256'):
@@ -173,6 +186,19 @@ def results(directory, fingerprint):
                     raise ValueError('Review does not match the receipt')
                 row['review'] = review['review']
             rows[slot] = row
+        if unseen:
+            outcomes = {}
+            for slot in slots:
+                row = rows.get(slot)
+                if row is None:
+                    outcomes[slot] = dict(status='missing', flags=[])
+                    continue
+                status, flags = verdict(row)
+                if row.get('implementation') != build['implementation'] or row.get('before') != manifest['before'][row['case']]:
+                    status = 'invalid'
+                outcomes[slot] = dict(status=status, flags=flags)
+            return dict(track=manifest['track'], unseen=outcomes, allThreePassed=manifest['track'] == 'live'
+                        and all(v['status'] == 'passed' for v in outcomes.values()))
         summaries[role] = summarize(rows, build['implementation'], manifest['track'])
     summaries['pairs'] = compare(summaries.get('baseline'), summaries['candidate'])
     return summaries
@@ -206,6 +232,7 @@ def main(argv=None):
     setup = commands.add_parser('freeze', help='Prepare a live manifest without sending requests')
     setup.add_argument('--matrix', type=Path, required=True)
     setup.add_argument('--baseline-matrix', type=Path)
+    setup.add_argument('--unseen', action='store_true', help='Only the three separate DD5 transfer tasks')
     setup.add_argument('--model', required=True)
     for flag in ('calls', 'active-seconds', 'wall-seconds', 'tokens', 'provider-token-bound', 'campaign-seconds'):
         setup.add_argument('--' + flag, type=int, required=True)
@@ -235,7 +262,7 @@ def main(argv=None):
             builds['baseline'] = (args.baseline_bundle.resolve(), args.baseline_matrix)
         limits = Limits(args.model, args.calls, args.active_seconds, args.wall_seconds,
                         args.tokens, args.provider_token_bound)
-        fingerprint = freeze(directory, builds, base, limits, args.campaign_seconds, 'live')
+        fingerprint = freeze(directory, builds, base, limits, args.campaign_seconds, 'live', args.unseen)
         manifest = load_manifest(directory, fingerprint)
         return dict(fingerprint=fingerprint, attempts=len(manifest['order']), model=args.model,
                     maxCalls=manifest['maxCalls'], maxReservedTokens=manifest['maxReservedTokens'],

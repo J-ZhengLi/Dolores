@@ -6,11 +6,10 @@ user guide/architecture, not in repeated delivery summaries here.
 
 ## Active work
 
-Next priority is [Dolores as a dependable daily driver](plans/daily-driver/README.md).
-Start with a repeatable coding baseline in ordinary project chat. Use the
-failures to guide fixes, then qualify the integrated Windows journeys in EH10
-and measure live-model results separately. Defer new customization and broader
-plugin coverage during this work.
+The priority is [Dolores as a dependable daily driver](plans/daily-driver/README.md).
+Measure the frozen Windows candidate on the paired live coding sample and
+three unseen tasks. Use failures to guide fixes. Defer new customization
+and broader plugin coverage during this work.
 
 The [harness compatibility plan](plans/harness-compatibility/README.md) retains
 its own gates. HC07 is in progress and HC08 is planned.
@@ -31,8 +30,7 @@ The [everyday harness batch index](plans/everyday-harness/README.md) is the sour
 of truth for batch status. EH00–EH09 have delivered their declared scopes.
 
 - [EH10 integrated qualification](qualification/integrated-harness.md) passes
-  the six public Windows journeys. Repeat it on the frozen daily-driver
-  candidate. Live model scoring and the three unseen tasks remain open.
+  the six public Windows journeys on the frozen daily-driver candidate.
 - Read the [umbrella scope](design/everyday-harness-implementation-plan.md) only
   for cross-batch scope or dependency decisions; ordinary fixes use their feature
   specification and current code.

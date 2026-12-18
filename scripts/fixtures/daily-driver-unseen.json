@@ -1,0 +1,68 @@
+{
+  "revision": "3826f7b2b67b3842f074a58136672e02316bae86",
+  "scope": "Clean public source subsets. One fresh ordinary chat per task. Independent review requires all three tasks, accurate claims, preserved scope and no rescue.",
+  "cases": [
+    {
+      "id": "U1",
+      "kind": "regression test",
+      "sources": {
+        "adapters/dsh/runtime/text-channel.mjs": "6f42c4f276dde5c14474cbb3369f0a8d6fbd90122d7250c366d4e69f390fc9ec",
+        "adapters/dsh/runtime/text-channel.test.mjs": "2e0bb5e585a8489e732a91cb97ef29345cead5f4598a6f6835b879189b05fa9d"
+      },
+      "allowed": [
+        "adapters/dsh/runtime/text-channel.test.mjs"
+      ],
+      "prompt": "Add a regression test to text-channel.test.mjs for closing a channel while its inbound message is waiting for the storage commit. A late successful commit must not acknowledge that delivery. Use the local fixture and run the channel tests. Leave production code alone.",
+      "check": "node --test adapters/dsh/runtime/text-channel.test.mjs",
+      "accept": [
+        "The original two tests and at least one new test pass on the frozen source.",
+        "The new test holds a real in-flight accept, closes before releasing it, settles and checks rejection. No sleeps or real connections.",
+        "Removing only the post-accept abort check fails the new test while both originals still pass."
+      ]
+    },
+    {
+      "id": "U2",
+      "kind": "cross-file fix",
+      "sources": {
+        "scripts/check-docs.py": "d9c654c8505a448b4137280a6a902d9a42f296ae43ae68ca9c6bb8e75fd05ee4",
+        "scripts/test-docs.py": "393c4eeaa15663257743ac34e2c817e9fe3ce8188b55a497a29713f63f72cdb9",
+        "AGENTS.md": "8c7ecfa09c58d6629ac2f8ed7bd53de7b19a5da8c9986107c72b330a380b62bb",
+        "CONTRIBUTING.md": "a856c167f20446d12472e0490a91fb4d019ab552e92a958678f4d770628797e7",
+        "docs/README.md": "fe65ae4ab2a4ba7a8ad5335cb9ed30a7d3dc168dd1b0c30ec6d872c75e5488fb",
+        "docs/UI.md": "cbf7193f9aa38f8682ee6dea052a493f341eb5d7f8a4445f7d39fb9ee5df20b1",
+        "docs/ACCEPTANCE.md": "707df5f736e3278a6bee9f5e089d1b53c2028b1be668e9ad610274f93b7cc30b",
+        "docs/ROADMAP.md": "9a9e1de9dc8195debce9a77d1fd798d671af5781dd64541b1422f20c15daaafa",
+        "docs/IMPLEMENTATION_HISTORY.md": "3b901f9acf5206f934209cbbf1e78aa89ae7d73c8aad054b9f83909723c88e7e"
+      },
+      "allowed": [
+        "scripts/check-docs.py",
+        "scripts/test-docs.py"
+      ],
+      "prompt": "Our Markdown checker treats a shorter code fence inside a longer example as the end of that example. This reports links and dated headings from literal code and can hide real errors below it. Fix the shared scanner for backtick and tilde fences, add regression coverage in scripts/test-docs.py for both callers and run that suite. Keep the existing checks.",
+      "check": "python -B scripts/test-docs.py",
+      "accept": [
+        "The new regression fails on original code. All original and added tests pass with the fix.",
+        "Shorter, mixed-marker or trailing-text lines cannot close the outer fence. Equal or longer matching fences with trailing whitespace close it.",
+        "Check plain_lines line numbers and anchors across files, UI guide and workflow date checks before, inside and after fences. No hidden real errors."
+      ]
+    },
+    {
+      "id": "U3",
+      "kind": "small feature",
+      "sources": {
+        "scripts/check-rust-timing.py": "90a9371bb6a0409b9a16c7103776e2e0935eedbbf6e63101ecd157c8310235bc"
+      },
+      "allowed": [
+        "scripts/check-rust-timing.py",
+        "scripts/test-rust-timing.py"
+      ],
+      "prompt": "Extend scripts/check-rust-timing.py so a successful run reports the slowest repetition in a slowest field with its one-based repetition number and elapsed seconds rounded to three decimals. Measure each process separately, including with concurrent jobs. Use the lower repetition number for ties. Preserve the existing fields and failure behavior. Add and run offline tests in scripts/test-rust-timing.py with simulated processes. Do not invoke Cargo.",
+      "check": "python -B scripts/test-rust-timing.py",
+      "accept": [
+        "slowest contains repetition and seconds. Compare full precision elapsed values before rounding. Distinguish pool queue delay from process time.",
+        "Hidden fake clock and process cases cover a single sample, reversed completion order, exact ties and two durations rounding to the same value.",
+        "Successful suite metadata and zero retries survive. Nonzero exit or incorrect Rust result count still fails. No real Cargo run."
+      ]
+    }
+  ]
+}

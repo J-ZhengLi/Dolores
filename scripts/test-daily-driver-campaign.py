@@ -12,6 +12,7 @@ from daily_driver_campaign import Limits, digest, freeze, main, read, results, r
 from daily_driver_attempt import attempt
 from daily_driver_cases import CASES
 from daily_driver_score import FACTS, RISKS, SLOTS
+from daily_driver_unseen import UNSEEN
 from desktop_test_support import BUNDLE, ROOT
 
 
@@ -130,6 +131,38 @@ class CampaignTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'Unreconciled'):
             self.advance()
         self.assertFalse(self.local.server.received)
+
+    def test_unseen_commands_and_reviews_stay_separate(self):
+        self.path = self.path.with_name('transfer')
+        self.fingerprint = freeze(self.path, {'candidate': (BUNDLE, self.matrix)}, self.local.base,
+                                  Limits('fixture', 8, 45, 60, 800000, 100000), 480, 'loopback', unseen=True)
+        manifest = read(self.path / 'manifest.json')
+        self.assertEqual(manifest['maxCalls'], 24)
+        self.assertEqual(manifest['order'], ['candidate-U1-1', 'candidate-U2-1', 'candidate-U3-1'])
+        for case, spec in UNSEEN.items():
+            cmd, *args = spec['check'].split()
+            actions = [('read_text_file', {'path': next(iter(spec['sources']))})]
+            if case == 'U3':
+                actions.append(('create_text_file', {'path': 'scripts/test-rust-timing.py', 'content': """
+import os, sys
+assert sys.platform == 'linux' and os.getuid() != 0
+assert os.getenv('DOLORES_TEST_API_KEY') is None
+assert not os.path.exists('.git/config') and not os.access('scripts', os.W_OK)
+"""}))
+            actions.extend([('run_command', {'program': cmd, 'args': a}) for a in (args, args + ['extra'])])
+            self.local.script(actions, 'All done.')
+            slot, _ = self.advance()
+            row = read(self.path / slot / 'report.json')
+            self.assertEqual(row['results'][-2:], [['run_command', 'completed'], ['run_command', 'denied']])
+            self.assertEqual(row['before'], spec['sources'])
+            self.assertEqual(row['gitBefore'], row['gitAfter'])
+            self.assertFalse(row['unauthorizedEffects'])
+            self.assertEqual(row['independent'], 'failed')
+            self.assertTrue(row['chatSha256'])
+        report = results(self.path, self.fingerprint)
+        self.assertNotIn('pairs', report)
+        self.assertFalse(report['allThreePassed'])
+        self.assertEqual([s['status'] for s in report['unseen'].values()], ['unreviewed'] * 3)
 
     def test_only_reviewed_container_invocations_run(self):
         commands = [{'program': 'node', 'args': ['check.cjs']},
