@@ -148,7 +148,8 @@ def run_next(directory, fingerprint, bundles, base, key):
         answer = attempt(folder / 'attempt', case, base, key, Limits(**manifest['limits']), row,
                          bundles[role], deadline, manifest['before'][case], container=True, render=True)
         if row.get('implementation') != build['implementation']:
-            row.update(status='invalid', reason='Unconfirmed build identity')
+            row.update(status='invalid', identityFailure='Unconfirmed build identity')
+            row.setdefault('reason', row['identityFailure'])
         inspect_result(folder / 'attempt/project', row)
         return name, answer
     except BaseException as error:

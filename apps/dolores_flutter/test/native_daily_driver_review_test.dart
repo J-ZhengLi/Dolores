@@ -44,8 +44,13 @@ void main() {
     });
     expect(chat.session, session);
     expect(chat.busy, isFalse);
-    expect(chat.messages.last['role'], 'assistant');
-    expect(chat.messages.last['content'] == expected, isTrue);
+    if (env['DOLORES_DD_EMPTY_CHAT'] == '1') {
+      expect(expected, isEmpty);
+      expect(chat.messages, isEmpty);
+    } else {
+      expect(chat.messages.last['role'], 'assistant');
+      expect(chat.messages.last['content'] == expected, isTrue);
+    }
     tester.view.physicalSize = const Size(1280, 1080);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetDevicePixelRatio);

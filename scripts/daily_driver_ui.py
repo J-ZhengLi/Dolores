@@ -43,6 +43,8 @@ def render_chat(directory, bundle, report, answer):
                    DOLORES_AUDIT_LIBRARY=str(bundle / 'dolores_flutter_bridge.dll'),
                    DOLORES_DD_SESSION=report['session'], DOLORES_DD_OUTPUT=str(ROOT / 'output'),
                    FLUTTER_SUPPRESS_ANALYTICS='true', DART_SUPPRESS_ANALYTICS='true')
+        if report.get('lastRole') is None and report['status'] == 'failed' and not answer:
+            env['DOLORES_DD_EMPTY_CHAT'] = '1'
         (profile / 'expected.txt').write_bytes(answer.encode())
         command = [desktop.flutter_path(), '--no-version-check', 'test', '--no-pub', str(RENDER_TEST)]
         with subprocess.Popen(command, cwd=app, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT) as child:

@@ -245,6 +245,12 @@ reopens the disposable session with the matching bridge and app sources,
 compares the saved assistant text with the original and captures the final
 viewport in `attempt/chat.png`. Inspect the model answer and the app's own
 evidence separately. A missing or changed image leaves the slot invalid.
+At a deadline, the driver stops the worker and relay before reopening the
+saved run. It verifies the build from the journal and captures the reopened
+chat, even when no message was saved. A verified timeout counts as failed
+after review. Do not retry it. The original prompt can reappear as a draft
+even after a write reached disk. Check Changes and the run journal before
+resuming work. Missing identity or image evidence still requires investigation.
 Keep the public fixture images local. The driver removes the profile and
 temporary answer after capture. These are rendered controls after reopen.
 Physical input and live model performance require separate evidence.

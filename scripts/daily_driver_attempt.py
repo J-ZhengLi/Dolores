@@ -190,6 +190,8 @@ def worker(directory, profile, bundle, case, model, endpoint, password, deadline
         call('configure', preferences={'baseUrl': endpoint, 'model': model},
              apiKey=password, rememberConnection=False)
         session = call('createSession', kind='project', path=str(project))['session']['id']
+        report['session'] = session
+        checkpoint()
         permissions = call('taskPermissions', session=session)['policy']
         if permissions['mode'] != 'review' or permissions['grants'] or call('memories')['automaticPolicy']['enabled']:
             raise ValueError('Expected default Review access without automatic memory')
@@ -197,17 +199,33 @@ def worker(directory, profile, bundle, case, model, endpoint, password, deadline
         call('start', id=1, session=session, input=prompt)
         # The parent enforces the deadline. This fallback only handles a lost parent.
         done, _ = host.finish(1, callback=review, seconds=deadline - time.monotonic() + 5)
-        last = call('messagesPage', session=session)['items'][-1]
-        metadata = last.get('metadata') or {}
-        answer = last['content'] if last['role'] == 'assistant' else ''
-        report.update(session=session, implementation=implementation(call, session),
-                      elapsedSeconds=time.monotonic() - start, error=bool(done.get('error')),
-                      paused=bool(metadata.get('paused')), reportedUsage=metadata.get('usage'),
-                      usageByCall=(metadata.get('agent') or {}).get('usageByCall'),
-                      settings=metadata.get('requestSettings'),
-                      writes=len(call('changesPage', session=session)['items']),
-                      answerSha256=hashlib.sha256(answer.encode()).hexdigest())
-        return report, answer
+        report.update(elapsedSeconds=time.monotonic() - start, error=bool(done.get('error')))
+        return saved_result(call, report)
+    finally:
+        host.close()
+
+
+def saved_result(call, report):
+    session = report['session']
+    messages = call('messagesPage', session=session)['items']
+    last = messages[-1] if messages else {'role': None}
+    metadata = last.get('metadata') or {}
+    answer = last['content'] if last['role'] == 'assistant' else ''
+    report.update(implementation=implementation(call, session), lastRole=last['role'],
+                  paused=bool(metadata.get('paused')), reportedUsage=metadata.get('usage'),
+                  usageByCall=(metadata.get('agent') or {}).get('usageByCall'),
+                  settings=metadata.get('requestSettings'),
+                  writes=len(call('changesPage', session=session)['items']),
+                  answerSha256=hashlib.sha256(answer.encode()).hexdigest())
+    return report, answer
+
+
+def recover(profile, bundle, session):
+    # Reopen the disposable journal after the relay stops. Never restart the task.
+    host = NativeHost(profile, Path(bundle))
+    try:
+        host.call('bootstrap')
+        return saved_result(host.call, dict(session=session))
     finally:
         host.close()
 
@@ -260,6 +278,7 @@ def attempt(directory, case, base, key, limits, report, bundle=BUNDLE, campaign_
             report['nodeRuntime'] = NODE_IMAGE
             report['containerLabel'] = runtime['label']
         with relay(base, key, limits, wall, report['provider']) as (endpoint, password, deadline):
+            active_start = time.monotonic()
             args = [str(directory), profile, str(bundle), case, limits.model, endpoint, password, deadline, runtime]
             with subprocess.Popen([sys.executable, '-B', '-E', '-s', __file__], cwd=ROOT, env=env,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -268,7 +287,7 @@ def attempt(directory, case, base, key, limits, report, bundle=BUNDLE, campaign_
                     output, _ = child.communicate(json.dumps(args).encode(), timeout=max(0, deadline - time.monotonic()))
                 except subprocess.TimeoutExpired:
                     report.update(status='failed', reason='wall deadline' if deadline == wall else 'active limit')
-                    return ''
+                    output = None
                 finally:
                     if child.poll() is None:
                         stop(child)
@@ -280,11 +299,24 @@ def attempt(directory, case, base, key, limits, report, bundle=BUNDLE, campaign_
                         report.update(json.loads(progress.read_text(encoding='utf-8')))
                         progress.unlink()
                     progress.with_suffix('.tmp').unlink(missing_ok=True)
-            if child.returncode:
-                report['reason'] = 'bridge worker failed'
+        if output is None:
+            report['activeSeconds'] = max(0, deadline - active_start - report.get('reviewSeconds', 0))
+            if not render or not report.get('session'):
                 return ''
-            receipt, answer = json.loads(output)
-            report.update(receipt)
+            try:
+                output = subprocess.check_output(
+                    [sys.executable, '-B', '-E', '-s', __file__, '--recover'], cwd=ROOT, env=env,
+                    input=json.dumps([profile, str(bundle), report['session']]).encode(),
+                    timeout=15, stderr=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError) as error:
+                report['recoveryFailure'] = type(error).__name__
+                return ''
+        elif child.returncode:
+            report['reason'] = 'bridge worker failed'
+            return ''
+        receipt, answer = json.loads(output)
+        report.update(receipt)
+        if report['status'] != 'failed':
             report['activeSeconds'] = receipt['elapsedSeconds'] - receipt['reviewSeconds']
             reason = report['provider'].get('stop')
             if not reason and (receipt['error'] or receipt['paused'] or not answer):
@@ -304,4 +336,5 @@ def attempt(directory, case, base, key, limits, report, bundle=BUNDLE, campaign_
 
 
 if __name__ == '__main__':
-    json.dump(worker(*json.load(sys.stdin)), sys.stdout)
+    entry = recover if sys.argv[1:] == ['--recover'] else worker
+    json.dump(entry(*json.load(sys.stdin)), sys.stdout)

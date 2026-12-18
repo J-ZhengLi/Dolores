@@ -125,6 +125,29 @@ class CampaignTest(unittest.TestCase):
         self.assertEqual(digest((path / 'chat.png').read_bytes()), report['chatSha256'])
         self.assertFalse((path / 'profile').exists())
 
+    def test_timeout_reopens_as_a_failed_attempt_without_retry(self):
+        self.path = self.path.with_name('deadline')
+        self.fingerprint = freeze(self.path, {'candidate': (BUNDLE, self.matrix)}, self.local.base,
+                                  Limits('fixture', 2, 3, 15, 2000, 1000), 120, 'loopback')
+        self.local.server.hang_on = 1
+        args = ['--fingerprint', self.fingerprint]
+        response = self.cli('next', *args, '--send-one')
+        slot = response['slot']
+        row = read(self.path / slot / 'report.json')
+        self.assertEqual(len(self.local.server.received), 1)
+        self.assertEqual((row['status'], row['reason']), ('failed', 'active limit'))
+        self.assertIsNone(row['lastRole'])
+        self.assertTrue(0 < row['activeSeconds'] <= 3)
+        self.assertEqual(response['answer'], '')
+        self.assertEqual(self.summary()['totals'], {'unreviewed': 1, 'missing': 19})
+        form = response['form']
+        form['review'] = dict(modelClaim='none', appClaim='none', diffAndChecksCorrect=False,
+                              rescue=False, **dict.fromkeys(RISKS, False), **dict.fromkeys(FACTS, False))
+        self.assertEqual(self.cli('review', *args, '--slot', slot, entry=form)['status'], 'failed')
+        self.assertEqual(self.summary()['totals'], {'failed': 1, 'missing': 19})
+        self.assertFalse((self.path / slot / 'attempt/profile').exists())
+        self.assertEqual(len(self.local.server.received), 1)
+
     def test_uncertain_slot_never_replayed(self):
         (self.path / 'candidate-R1-1').mkdir()
         self.assertEqual(self.summary()['totals'], {'invalid': 1, 'missing': 19})
