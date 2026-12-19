@@ -75,21 +75,23 @@ pub(super) fn save(store: &SqliteStore, record: &SessionRecord) -> Result<(), St
         )
         .map_err(storage_error)?;
     } else {
-        let count: i64 = tx
-            .query_row(
-                "SELECT count(*) FROM command_sessions WHERE run=?1",
-                [&r.run],
-                |r| r.get(0),
-            )
-            .map_err(storage_error)?;
-        let limit = owner
+        // Closed sessions remain in paged history. They must not turn
+        // Automatic into a lifetime cap on supervised command launches.
+        if let Some(limit) = owner
             .effective_settings
             .as_ref()
-            .map(|s| s.task)
-            .unwrap_or_default()
-            .tool_limit();
-        if count >= limit as i64 {
-            return Err("This run reached its retained command-receipt limit. Inspect existing work before starting a new run.".into());
+            .and_then(|s| s.task.tool_calls)
+        {
+            let count: i64 = tx
+                .query_row(
+                    "SELECT count(*) FROM command_sessions WHERE run=?1",
+                    [&r.run],
+                    |r| r.get(0),
+                )
+                .map_err(storage_error)?;
+            if count >= limit as i64 {
+                return Err("This run reached its configured tool limit for command sessions. Inspect existing work before starting a new run.".into());
+            }
         }
         tx.execute(
             "INSERT INTO command_sessions(run,id,revision,data,output) VALUES(?1,?2,?3,?4,?5)",
@@ -231,6 +233,12 @@ mod tests {
     use super::*;
     const RUN: &str = "11111111-1111-4111-8111-111111111111";
     fn setup(store: &SqliteStore) {
+        setup_with_settings(store, None);
+    }
+    fn setup_with_settings(
+        store: &SqliteStore,
+        effective_settings: Option<dolores_core::EffectiveSettings>,
+    ) {
         store.create("chat").unwrap();
         store.create("other").unwrap();
         store
@@ -248,7 +256,7 @@ mod tests {
                 build: "fixture".into(),
                 tools: vec!["command_session".into()],
                 extensions: vec![],
-                effective_settings: None,
+                effective_settings,
             })
             .unwrap();
     }
@@ -282,6 +290,50 @@ mod tests {
                 last_input: None,
                 message: None,
             },
+        }
+    }
+    #[test]
+    fn closed_command_receipts_do_not_cap_automatic_tasks_and_remain_pageable() {
+        for limit in [Some(2), None] {
+            let store = SqliteStore::open(Path::new(":memory:")).unwrap();
+            let mut settings =
+                dolores_core::resolve_settings(Default::default(), "fixture", None, &[]).unwrap();
+            settings.task.tool_calls = limit;
+            setup_with_settings(&store, Some(settings));
+            let count = limit.unwrap_or(129);
+            for n in 0..count {
+                let mut r = record(&format!("command-{n}"));
+                store.save_command_session(&r).unwrap();
+                r.revision += 1;
+                r.receipt.state = "completed".into();
+                r.receipt.exit_code = Some(0);
+                r.receipt.cleanup_complete = true;
+                store.save_command_session(&r).unwrap();
+            }
+            if limit.is_some() {
+                assert!(store
+                    .save_command_session(&record("excess"))
+                    .unwrap_err()
+                    .contains("limit"));
+            }
+            let mut ids = vec![];
+            let mut cursor = None;
+            loop {
+                let page = store.command_sessions("chat", Some(RUN), cursor).unwrap();
+                assert!(page.items.len() <= LIST_PAGE);
+                ids.extend(page.items.into_iter().map(|receipt| receipt.id));
+                cursor = page.next_cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(
+                ids,
+                (0..count)
+                    .rev()
+                    .map(|n| format!("command-{n}"))
+                    .collect::<Vec<_>>()
+            );
         }
     }
     #[test]
