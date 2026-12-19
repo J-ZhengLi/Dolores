@@ -79,13 +79,13 @@ impl ModelProvider for Provider {
         })
     }
 }
-struct Read;
+struct FixtureTool(&'static str);
 #[async_trait]
-impl ToolPlugin for Read {
+impl ToolPlugin for FixtureTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
-            name: "read_text_file".into(),
-            description: "Read fixture".into(),
+            name: self.0.into(),
+            description: "Projection fixture".into(),
             parameters: serde_json::json!({}),
         }
     }
@@ -95,7 +95,7 @@ impl ToolPlugin for Read {
             name: c.name.clone(),
             target: c.arguments.clone(),
             query: None,
-            diff: None,
+            diff: (self.0 == "edit_text_file").then(|| "preview".into()),
             command: None,
             mcp: None,
         })
@@ -129,7 +129,7 @@ async fn agent_projects_older_evidence_and_retains_complete_receipts() {
                 parts: vec![],
             },
         ],
-        &[Arc::new(Read)],
+        &[Arc::new(FixtureTool("read_text_file"))],
         &Allow,
         events,
         CancellationToken::new(),
@@ -144,4 +144,103 @@ async fn agent_projects_older_evidence_and_retains_complete_receipts() {
     assert_eq!(reply.pause, None);
     assert_eq!(reply.summary.tools.len(), 8);
     assert!(reply.summary.tools.iter().all(|t| t.content.len() > 12000));
+}
+
+struct EditingProvider(bool);
+#[async_trait]
+impl ModelProvider for EditingProvider {
+    fn descriptor(&self) -> PluginDescriptor {
+        PluginDescriptor {
+            id: "editing-fixture",
+            kind: "provider",
+            api_version: 1,
+        }
+    }
+    async fn stream(
+        &self,
+        _: Vec<Message>,
+        _: mpsc::Sender<String>,
+        _: CancellationToken,
+    ) -> Result<(), String> {
+        unreachable!()
+    }
+    async fn tool_turn(
+        &self,
+        messages: &[AgentMessage],
+        _: &[ToolSpec],
+        _: CancellationToken,
+    ) -> Result<AgentTurn, String> {
+        let n = messages.iter().filter(|m| m.role == "tool").count();
+        assert_eq!(messages.iter().filter(|m| m.role == "user").count(), 1);
+        let hint = "Several file changes";
+        assert!(!messages[0].content.contains(hint));
+        let last = messages.last().unwrap();
+        assert_eq!(last.content.contains(hint), self.0 && n == 3);
+        if last.content.contains(hint) {
+            assert_eq!(last.role, "system");
+            assert!(!last.content.contains("private"));
+        }
+        Ok(AgentTurn {
+            content: if n == 4 {
+                "Finished".into()
+            } else {
+                String::new()
+            },
+            calls: if n == 4 {
+                vec![]
+            } else {
+                vec![ToolCall {
+                    id: format!("write-{n}"),
+                    name: "edit_text_file".into(),
+                    arguments: format!(r#"{{"path":"private-{n}.js"}}"#),
+                }]
+            },
+            usage: None,
+            output_limit: false,
+        })
+    }
+}
+
+#[tokio::test]
+async fn repeated_edits_suggest_a_check_without_forcing_a_tool_or_spending_the_final_call() {
+    for with_command in [true, false] {
+        let (events, _rx) = mpsc::channel(128);
+        let mut tools: Vec<Arc<dyn ToolPlugin>> = vec![Arc::new(FixtureTool("edit_text_file"))];
+        if with_command {
+            tools.push(Arc::new(FixtureTool("run_command")));
+        }
+        let reply = run_agent_with_budget(
+            &EditingProvider(with_command),
+            vec![
+                Message {
+                    role: Role::System,
+                    content: "Stable host".into(),
+                    parts: vec![],
+                },
+                Message {
+                    role: Role::User,
+                    content: "Write files".into(),
+                    parts: vec![],
+                },
+            ],
+            &tools,
+            &Allow,
+            events,
+            CancellationToken::new(),
+            TaskBudget {
+                model_calls: Some(5),
+                tool_calls: Some(8),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.pause, None);
+        assert_eq!(reply.summary.tools.len(), 4);
+        assert!(reply
+            .summary
+            .tools
+            .iter()
+            .all(|record| record.status == "edited"));
+    }
 }

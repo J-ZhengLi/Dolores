@@ -20,6 +20,7 @@ pub const MAX_TOOL_BYTES: usize = 16 * 1024;
 pub const MAX_REGISTERED_TOOLS: usize = 128;
 pub const MAX_FILE_ARGUMENT_BYTES: usize = 64 * 1024;
 pub const MAX_FILE_REVIEW_BYTES: usize = 256 * 1024;
+pub const MISSING_EDIT_SNAPSHOT: &str = "Large file needs expected_snapshot. Use the snapshot from this file's latest successful write or read the relevant lines first.";
 pub fn tool_argument_limit(name: &str) -> usize {
     match name {
         "create_text_file" | "edit_text_file" => MAX_FILE_ARGUMENT_BYTES,
@@ -1096,6 +1097,15 @@ pub async fn run_agent_with_step_prompt(
         }
         // Put changing runtime state after stable history, without synthetic user input.
         if number > 1 {
+            if !child
+                && used.model_calls < model_limit
+                && used.tool_calls < tool_limit
+                && summary.work.edits_without_command()
+                && specs.iter().any(|s| s.name == "run_command")
+                && crate::unresolved_commands(&summary.tools).is_empty()
+            {
+                runtime_status.push_str("\nSeveral file changes have no subsequent command check. For coding, prefer the smallest permitted test before further speculative edits. Use the exact command the user specified if available. If its inputs are missing, finish those first. Respect refusals and report any verification gaps.");
+            }
             request_messages.push(AgentMessage {
                 role: "system".into(),
                 content: runtime_status,
@@ -1760,19 +1770,19 @@ pub async fn run_agent_with_step_prompt(
                         }
                     } else if call.name == "edit_text_file" {
                         match error.as_str() {
-                            "Large file needs expected_snapshot from a ranged read. Read the relevant lines first." | "Snapshot changed. Read the file again and prepare a fresh edit. No edit was applied." => error,
-                            "Invalid edit arguments." => "Edit arguments must contain exactly path, old_text and new_text as strings; use these snake_case field names and no extra fields.".into(),
+                            MISSING_EDIT_SNAPSHOT | "Snapshot changed. Read the file again and prepare a fresh edit. No edit was applied." => error,
+                            "Invalid edit arguments." => "Use path, old_text and new_text strings and optional expected_snapshot. Above 16 KiB include expected_snapshot from this file's latest read or successful write.".into(),
                             "Exact edit text was not found." => "Exact old_text was not found. Read the file and use its actual text, including whitespace and line endings.".into(),
                             "Line-ending adaptation is unavailable for mixed or lone-CR files. Use an exact single-line match or copy the original line endings." => error,
                             "Edit text occurs more than once. Use a larger unique match." | "Edit text occurs more than once." => "old_text matches more than once. Include enough surrounding text for one unique occurrence.".into(),
                             "Edit needs different text and a nonempty match." => "old_text must be nonempty, new_text must differ, and replacement text cannot contain NUL.".into(),
-                            "Edited file exceeds the 16 KiB limit." | "Edit diff exceeds the 16 KiB limit. Use a smaller edit." => "The proposed file or diff exceeds 16 KiB. Request a smaller edit.".into(),
-                            _ => "Edit preview was blocked. Use one unique exact match in an existing writable UTF-8 file up to 1 MiB within the working folder; above 16 KiB use a ranged read and expected_snapshot; aliases, credential and VCS paths are excluded.".into(),
+                            "Edited file exceeds the 1 MiB snapshot allowance." | "Edit diff exceeds its review allocation. Use a localized edit." => error,
+                            _ => "Edit preview was blocked. Use one unique exact match in an existing writable UTF-8 file up to 1 MiB within the working folder. Above 16 KiB supply expected_snapshot from the latest read or successful write. Avoid aliases, credentials and VCS paths.".into(),
                         }
                     } else if call.name == "create_text_file" {
                         match error.as_str() {
-                            "Invalid creation arguments." => "create_text_file requires exactly path and content string fields, within 64 KiB JSON. The file and reviewed diff must each fit 16 KiB; split larger work into smaller files.".into(),
-                            "New file exceeds the UTF-8 text limit or contains NUL." | "New file diff exceeds the 16 KiB limit." => "The new file or reviewed diff exceeds 16 KiB, or contains NUL. Split the implementation into smaller UTF-8 files without NUL; nothing was created.".into(),
+                            "Invalid creation arguments." => "create_text_file requires exactly path and content string fields within 64 KiB JSON. Split larger work into smaller files.".into(),
+                            "New file exceeds the UTF-8 text limit or contains NUL." | "New file diff exceeds its review allocation." => "Use UTF-8 without NUL, up to 64 KiB of JSON arguments and a 256 KiB review diff. Nothing was created.".into(),
                             "Target already exists. No file was created." => "Target already exists. Read it and propose edit_text_file instead, or choose a new path; never overwrite it.".into(),
                             "File folder is unavailable. Choose an existing folder." => "Choose an existing directory. Directory creation is not available.".into(),
                             _ => "Creation is unavailable for this path or text. Keep the proposal small, use direct relative paths and omit secret/VCS files.".into(),

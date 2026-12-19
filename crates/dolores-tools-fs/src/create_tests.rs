@@ -113,16 +113,30 @@ async fn larger_creation_keeps_complete_review_cancel_journal_and_file_diff_limi
         content.as_bytes()
     );
     assert_eq!(journal.entries.lock().unwrap()[0], (None, Some(content)));
-    for (index, text) in ["x".repeat(32768), "\n".repeat(MAX_TOOL_BYTES / 2)]
-        .into_iter()
-        .enumerate()
+    for (index, text) in [
+        "x".repeat(32768),
+        "\n".repeat(MAX_TOOL_BYTES / 2),
+        "y".repeat(MAX_TOOL_BYTES),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let path = format!("larger-{index}.js");
         let request = tools[4].prepare(&call(&path, &text)).unwrap();
-        tools[4]
+        let result = tools[4]
             .invoke(&request, CancellationToken::new())
             .await
             .unwrap();
+        let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(result["journalStatus"], "applied");
+        assert_eq!(
+            result.get("snapshot").is_some(),
+            text.len() > MAX_TOOL_BYTES
+        );
+        assert_eq!(
+            result.get("nextEdit").is_some(),
+            text.len() > MAX_TOOL_BYTES
+        );
         assert_eq!(
             std::fs::read_to_string(dir.path().join(path)).unwrap(),
             text

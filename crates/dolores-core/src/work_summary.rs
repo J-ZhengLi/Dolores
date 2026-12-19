@@ -38,6 +38,23 @@ fn label(text: &str) -> String {
 }
 
 impl WorkSummary {
+    /// Only a suggestion. A launch ends the edit streak, not proof that tests passed.
+    pub(crate) fn edits_without_command(&self) -> bool {
+        self.items
+            .iter()
+            .rev()
+            .take_while(|item| {
+                !matches!(item.name.as_str(), "run_command" | "command_session")
+                    || matches!(
+                        item.status.as_str(),
+                        "denied" | "blocked" | "superseded" | "error"
+                    )
+            })
+            .filter(|item| matches!(item.status.as_str(), "created" | "edited"))
+            .nth(2)
+            .is_some()
+    }
+
     pub(crate) fn changed_file_labels(&self) -> Vec<&str> {
         self.items
             .iter()
@@ -163,5 +180,36 @@ mod tests {
         assert_eq!(work.items.len(), MAX_ITEMS);
         assert!(work.omitted);
         assert_eq!(work.items.last().unwrap().target, "new");
+    }
+
+    #[test]
+    fn command_denials_are_not_launches_and_session_polls_preserve_edit_order() {
+        let mut work = WorkSummary::default();
+        let mut command: ToolRecord = serde_json::from_value(json!({
+            "callId":"cmd", "name":"run_command", "target":"node",
+            "status":"denied", "command":{"program":"node","args":[]},
+            "content":json!({"reason":"completed","exitCode":0,"truncated":false}).to_string()
+        }))
+        .unwrap();
+        work.prepend(&WorkSummary::default(), &[edit(), edit()]);
+        work.observe(&command);
+        assert!(!work.edits_without_command());
+        work.observe(&edit());
+        let mut next = WorkSummary::default();
+        next.prepend(&work, &[]);
+        assert!(next.edits_without_command());
+        command.status = "completed".into();
+        next.observe(&command);
+        assert!(!next.edits_without_command());
+        command.name = "command_session".into();
+        command.content = json!({"session":{"id":"test","state":"running"}}).to_string();
+        next.observe(&command);
+        for _ in 0..3 {
+            next.observe(&edit());
+        }
+        command.command = None;
+        command.content = json!({"session":{"id":"test","state":"completed","cleanupComplete":true,"exitCode":0,"truncated":false}}).to_string();
+        next.observe(&command);
+        assert!(next.edits_without_command());
     }
 }

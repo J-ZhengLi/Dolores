@@ -6,6 +6,63 @@ fn call(name: &str, value: serde_json::Value, id: &str) -> ToolCall {
         arguments: value.to_string(),
     }
 }
+
+#[tokio::test]
+async fn large_write_snapshots_chain_edits_and_reject_external_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("source.py");
+    let tools = folder_tools(root.path()).unwrap();
+    let (edit, create) = (&tools[3], &tools[4]);
+    let prefix = "# preserved 世界\r\n".repeat(1000);
+    let content = format!("{prefix}answer = 1\r\n");
+    let request = create
+        .prepare(&call(
+            "create_text_file",
+            json!({"path":"source.py","content":content}),
+            "create",
+        ))
+        .unwrap();
+    let mut receipt = create
+        .invoke(&request, CancellationToken::new())
+        .await
+        .unwrap();
+    for n in 1..=3 {
+        let result: serde_json::Value = serde_json::from_str(&receipt).unwrap();
+        let published = format!("{prefix}answer = {n}\r\n");
+        assert_eq!(std::fs::read(&path).unwrap(), published.as_bytes());
+        assert_eq!(result["snapshot"], ranged::digest(&published));
+        assert!(receipt.contains("expected_snapshot"));
+        assert!(!receipt.contains("preserved"));
+        let mut args = json!({
+            "path":"source.py",
+            "old_text":format!("answer = {n}\n"),
+            "new_text":format!("answer = {}\n", n + 1),
+        });
+        let missing = edit
+            .prepare(&call("edit_text_file", args.clone(), "missing"))
+            .unwrap_err();
+        assert!(missing.contains("expected_snapshot"));
+        assert!(missing.contains("latest successful write"));
+        args["expected_snapshot"] = result["snapshot"].clone();
+        let proposal = call("edit_text_file", args, &format!("edit-{n}"));
+        if n == 3 {
+            let external = format!("{published}# concurrent\r\n");
+            std::fs::write(&path, &external).unwrap();
+            assert!(edit
+                .prepare(&proposal)
+                .unwrap_err()
+                .contains("Snapshot changed"));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
+        } else {
+            let request = edit.prepare(&proposal).unwrap();
+            receipt = edit
+                .invoke(&request, CancellationToken::new())
+                .await
+                .unwrap();
+        }
+    }
+}
+
 #[tokio::test]
 async fn large_unicode_crlf_snapshot_edit_and_conflict_refresh_preserve_other_lines() {
     let dir = tempfile::tempdir().unwrap();

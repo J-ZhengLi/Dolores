@@ -55,8 +55,16 @@ pub(super) fn no_alias(path: &Path) -> Result<(), String> {
     Ok(())
 }
 pub(super) fn root(path: &Path) -> Result<Root, String> {
-    if !path.is_absolute() || !path.is_dir() || path.components().count() < 3 {
-        return Err("Isolation needs an owned local folder, not a drive root.".into());
+    if !path.is_absolute() {
+        return Err("Isolation requires an absolute path to a local folder.".into());
+    }
+    if path.components().count() < 3 {
+        return Err("Isolation cannot grant a drive root. Choose a folder you own.".into());
+    }
+    if !path.is_dir() {
+        return Err(
+            "Isolation requires an existing folder. Check the path and access permissions.".into(),
+        );
     }
     let canonical = path
         .canonicalize()

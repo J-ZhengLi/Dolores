@@ -59,6 +59,40 @@ fn state_empty(host: &Host) {
 }
 
 #[test]
+fn isolation_review_identifies_invalid_readonly_roots_without_echoing_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("nested").join("project");
+    let extra = temp.path().join("extra");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir(&extra).unwrap();
+    let file = work.join("private-name.cjs");
+    std::fs::write(&file, "").unwrap();
+    let drive = work.ancestors().last().unwrap().to_owned();
+    let host = Host::open(&temp.path().join("private-state")).unwrap();
+    let cancel = CancellationToken::new();
+
+    for (invalid, reason) in [
+        (PathBuf::from("."), "absolute path"),
+        (temp.path().join("private-name"), "existing folder"),
+        (file, "existing folder"),
+        (drive, "drive root"),
+    ] {
+        let error = host
+            .review(&work, &[extra.clone(), invalid], &cancel)
+            .unwrap_err();
+        assert!(error.contains("readonly_roots[1]"), "{error}");
+        assert!(error.contains(reason), "{error}");
+        assert!(error.contains("Omit readonly_roots"), "{error}");
+        assert!(!error.contains("private-name"));
+        state_empty(&host);
+    }
+
+    let review = host.review(&work, &[], &cancel).unwrap();
+    assert!(review.readonly().is_empty());
+    state_empty(&host);
+}
+
+#[test]
 fn reviewed_grants_reject_replacement_and_stop_before_child_effects() {
     let temp = tempfile::tempdir().unwrap();
     let work = temp.path().join("reviewed-work");

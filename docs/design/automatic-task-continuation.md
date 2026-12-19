@@ -20,6 +20,13 @@ policy, retry uncertain operations, re-run completed actions, or resume work aft
 application restart without the user. Questions, denied access, repeated failures,
 unresolved commands/children and provider outages remain distinct pause states.
 
+After three successful file changes without a later command launch, the main
+task's runtime status suggests a small permitted check before further edits.
+It appears only when the model can still request a command and no command
+needs resolution. A refused request does not count as a launch. The suggestion
+never runs anything, changes permissions, or requires a pause. A launch alone
+does not establish that a check passed.
+
 ## Current evidence and remaining seams
 
 The observed context checkpoint followed two successful summaries in the older

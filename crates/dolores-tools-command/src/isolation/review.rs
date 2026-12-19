@@ -47,7 +47,16 @@ impl Host {
             .enumerate()
         {
             stopped(cancel)?;
-            let root = acl::root(path)?;
+            let root = acl::root(path).map_err(|error| {
+                if i == 0 {
+                    error
+                } else {
+                    format!(
+                        "Check readonly_roots[{}]. {error} Omit readonly_roots when you only need files in the working folder.",
+                        i - 1
+                    )
+                }
+            })?;
             let label = root.path.to_string_lossy();
             if label.len() > 1024 || label.chars().any(char::is_control) {
                 return Err("Isolation root exceeds the review display limit or contains control characters.".into());

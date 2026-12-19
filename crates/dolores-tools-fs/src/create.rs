@@ -126,6 +126,7 @@ impl CreateTextFile {
         publish?;
         let mut result =
             json!({"applied":true,"created":true,"bytesBefore":0,"bytesAfter":plan.content.len()});
+        super::ranged::add_write_snapshot(&mut result, &plan.content);
         if let Some(id) = receipt {
             result["changeId"] = json!(id);
             result["journalStatus"] = json!(if saved { "applied" } else { "pending" });

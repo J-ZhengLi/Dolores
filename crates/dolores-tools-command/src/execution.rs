@@ -5,8 +5,12 @@ pub(super) fn describe(mut spec: ToolSpec) -> ToolSpec {
     spec.parameters["properties"]["inherit_env"] = json!({"type":"array","items":{"type":"string"},"uniqueItems":true,"description":"Names of variables to inherit from the Dolores process (for example NAS_ROOT_PASSWORD or SSH_AUTH_SOCK); never supply their values. Default child environments filter credentials, so their absence in a child does not prove they are absent in Dolores. Missing requested variables fail before launch. Do not print credentials."});
     spec.parameters["properties"]["isolation"] =
         json!({"type":"string","enum":["native","isolated"]});
-    spec.parameters["properties"]["readonly_roots"] =
-        json!({"type":"array","items":{"type":"string"},"maxItems":8});
+    spec.parameters["properties"]["readonly_roots"] = json!({
+        "type": "array",
+        "items": {"type": "string"},
+        "maxItems": 8,
+        "description": "Absolute paths to additional existing local folders outside the working folder. Omit for project files."
+    });
     spec.description.push_str(" Native execution is the default. Optional isolation=isolated uses Windows LPAC for direct Node commands only: writable working folder, at most eight explicit absolute readonly_roots, a read-only runtime copy and no network capability. Each isolated launch needs fresh review of its grants, including under Full access. Use explicit --preserve-symlinks and --preserve-symlinks-main Node arguments for local module/script entry points. Unsupported runtimes, aliases, stale grant roots, pending cleanup and setup failures are refused without native fallback. File effects remain after Stop; inspect Commands and Retry cleanup when requested. Browser, human terminals and repair helpers use their separately labeled execution modes.");
     spec
 }

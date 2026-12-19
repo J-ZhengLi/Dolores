@@ -3,6 +3,13 @@ use sha2::{Digest, Sha256};
 pub(super) fn digest(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
+pub(super) fn add_write_snapshot(receipt: &mut serde_json::Value, published: &str) {
+    if published.len() > MAX_TOOL_BYTES {
+        receipt["snapshot"] = digest(published).into();
+        receipt["nextEdit"] =
+            "Use this snapshot as expected_snapshot for the next edit of this file. If stale, read the file again.".into();
+    }
+}
 pub(super) fn range(start: Option<usize>, count: Option<usize>) -> Result<Option<String>, String> {
     match (start, count) {
         (None, None) => Ok(None),

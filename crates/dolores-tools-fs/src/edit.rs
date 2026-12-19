@@ -256,6 +256,7 @@ impl EditTextFile {
         publish?;
         let mut result =
             json!({"applied":true,"bytesBefore":plan.before.len(),"bytesAfter":plan.after.len()});
+        super::ranged::add_write_snapshot(&mut result, &plan.after);
         if let Some(id) = receipt {
             result["changeId"] = json!(id);
             result["journalStatus"] = json!(if saved { "applied" } else { "pending" });
@@ -266,7 +267,7 @@ impl EditTextFile {
 pub fn edit_spec() -> ToolSpec {
     ToolSpec {
             name:"edit_text_file".into(),
-            description:"Replace one exact unique old_text occurrence with new_text in an existing writable UTF-8 file. LF/CRLF proposals follow uniform file newline style; other bytes must match. Mixed/lone-CR files require byte-exact text or a unique single-line edit. Relative direct paths only, snapshots up to 1 MiB; above 16 KiB include expected_snapshot from a read. Complete review diff up to 256 KiB. No creation, deletion, aliases or secret/VCS paths. Changed files require a fresh preview. Applied edits remain if a later reply fails.".into(),
+            description:"Replace one exact unique old_text occurrence with new_text in an existing writable UTF-8 file. LF/CRLF proposals follow uniform file newline style; other bytes must match. Mixed/lone-CR files require byte-exact text or a unique single-line edit. Relative direct paths only, snapshots up to 1 MiB. Above 16 KiB set expected_snapshot to the snapshot from this file's latest successful read, create or edit. Complete review diff up to 256 KiB. No creation, deletion, aliases or secret/VCS paths. Changed files require a fresh preview. Applied edits remain if a later reply fails.".into(),
             parameters:json!({"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string","minLength":1},"new_text":{"type":"string"},"expected_snapshot":{"type":"string"}},"required":["path","old_text","new_text"],"additionalProperties":false}),
         }
 }
@@ -299,7 +300,7 @@ impl ToolPlugin for EditTextFile {
         );
         let (before, permissions) = snapshot(&parent, filename)?;
         if before.len() > MAX_TOOL_BYTES && args.expected_snapshot.is_none() {
-            return Err("Large file needs expected_snapshot from a ranged read. Read the relevant lines first.".into());
+            return Err(dolores_core::MISSING_EDIT_SNAPSHOT.into());
         }
         if args
             .expected_snapshot
