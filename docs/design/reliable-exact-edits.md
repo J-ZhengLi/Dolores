@@ -7,7 +7,8 @@ Whitespace/content mismatches and repeated targets remain separate failures.
 
 ## Matching and formatting
 
-The existing edit_text_file argument shape remains path, old_text and new_text.
+The required `edit_text_file` arguments are `path`, `old_text` and `new_text`.
+The same newline rules apply to both ends of a [snapshot-bound block replacement](approved-edits.md).
 The source snapshot determines whether all actual line breaks use LF or CRLF.
 For a uniform source, convert only LF/CRLF line breaks in the old/new proposal
 to that style, then require one exact, nonempty, nonoverlapping occurrence.

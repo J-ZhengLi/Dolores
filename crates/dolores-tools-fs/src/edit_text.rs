@@ -40,18 +40,55 @@ fn adapt(text: &str, style: Ending) -> Cow<'_, str> {
 
 /// Adapt only proposal newlines, never the source snapshot or other whitespace.
 /// Homogeneous source endings define one deterministic, reviewed replacement.
-pub(super) fn replace(before: &str, old: &str, new: &str) -> Result<String, String> {
+pub(super) fn replace(
+    before: &str,
+    old: &str,
+    through: Option<&str>,
+    new: &str,
+) -> Result<String, String> {
     let style = ending(before);
-    let (old, new) = match style {
-        Some(style @ (Ending::Lf | Ending::Crlf)) if !lone_cr(old) && !lone_cr(new) => {
-            (adapt(old, style), adapt(new, style))
+    let (old, through, new) = match style {
+        Some(style @ (Ending::Lf | Ending::Crlf))
+            if !lone_cr(old) && !through.is_some_and(lone_cr) && !lone_cr(new) =>
+        {
+            (
+                adapt(old, style),
+                through.map(|s| adapt(s, style)),
+                adapt(new, style),
+            )
         }
-        _ => (Cow::Borrowed(old), Cow::Borrowed(new)),
+        _ => (
+            Cow::Borrowed(old),
+            through.map(Cow::Borrowed),
+            Cow::Borrowed(new),
+        ),
     };
-    if old.is_empty() || old == new {
+    if old.is_empty() || (through.is_none() && old == new) {
         return Err("Edit needs different text and a nonempty match.".into());
     }
-    let mut positions = before.match_indices(old.as_ref());
+    let start = unique_position(before, &old, style)?;
+    let mut end = start + old.len();
+    if let Some(last) = through {
+        if last.is_empty() {
+            return Err(dolores_core::INVALID_SPAN_END.into());
+        }
+        let position =
+            unique_position(before, &last, style).map_err(|_| dolores_core::INVALID_SPAN_END)?;
+        if position < end {
+            return Err(dolores_core::INVALID_SPAN_END.into());
+        }
+        end = position + last.len();
+        if &before[start..end] == new.as_ref() {
+            return Err(dolores_core::UNCHANGED_SPAN.into());
+        }
+    }
+    let mut after = before.to_owned();
+    after.replace_range(start..end, &new);
+    Ok(after)
+}
+
+fn unique_position(before: &str, old: &str, style: Option<Ending>) -> Result<usize, String> {
+    let mut positions = before.match_indices(old);
     let position = match positions.next() {
         Some((position, _)) => position,
         None if matches!(style, Some(Ending::Mixed))
@@ -69,8 +106,8 @@ pub(super) fn replace(before: &str, old: &str, new: &str) -> Result<String, Stri
     }
     // Include overlapping matches, preserving the old exact-edit contract.
     let next = position + old.chars().next().unwrap().len_utf8();
-    if before[next..].contains(old.as_ref()) {
+    if before[next..].contains(old) {
         return Err("Edit text occurs more than once.".into());
     }
-    Ok(before.replacen(old.as_ref(), new.as_ref(), 1))
+    Ok(position)
 }

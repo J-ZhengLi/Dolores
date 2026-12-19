@@ -37,9 +37,16 @@ struct Plan {
 struct Arguments {
     path: String,
     old_text: String,
+    #[serde(default, deserialize_with = "span_end")]
+    through_text: Option<String>,
     new_text: String,
     #[serde(default)]
     expected_snapshot: Option<String>,
+}
+
+// Only an omitted field selects single-match editing. Null must not shorten a span.
+fn span_end<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(input).map(Some)
 }
 
 pub(super) fn checkpoint(cancel: &CancellationToken) -> Result<(), String> {
@@ -267,8 +274,8 @@ impl EditTextFile {
 pub fn edit_spec() -> ToolSpec {
     ToolSpec {
             name:"edit_text_file".into(),
-            description:"Replace one exact unique old_text occurrence with new_text in an existing writable UTF-8 file. LF/CRLF proposals follow uniform file newline style; other bytes must match. Mixed/lone-CR files require byte-exact text or a unique single-line edit. Relative direct paths only, snapshots up to 1 MiB. Above 16 KiB set expected_snapshot to the snapshot from this file's latest successful read, create or edit. Complete review diff up to 256 KiB. No creation, deletion, aliases or secret/VCS paths. Changed files require a fresh preview. Applied edits remain if a later reply fails.".into(),
-            parameters:json!({"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string","minLength":1},"new_text":{"type":"string"},"expected_snapshot":{"type":"string"}},"required":["path","old_text","new_text"],"additionalProperties":false}),
+            description:"Replace one exact unique old_text match with new_text in a writable UTF-8 file. For a long block, add through_text to replace from old_text through that end match inclusive. Both must be unique in the file, ordered and nonoverlapping. Use empty new_text to remove the block. Spans and files above 16 KiB require expected_snapshot from the latest ranged read (start_line) or successful write. LF/CRLF proposals follow uniform file newline style. Other bytes and mixed endings must match exactly. Direct relative paths only. File up to 1 MiB, complete review diff up to 256 KiB. No creation, deletion of files, aliases or secret/VCS paths. Changed files require a fresh preview. Applied edits remain if a later reply fails.".into(),
+            parameters:json!({"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string","minLength":1},"through_text":{"type":"string","minLength":1},"new_text":{"type":"string"},"expected_snapshot":{"type":"string"}},"required":["path","old_text","new_text"],"additionalProperties":false}),
         }
 }
 #[async_trait]
@@ -285,10 +292,13 @@ impl ToolPlugin for EditTextFile {
         let args: Arguments =
             serde_json::from_str(&call.arguments).map_err(|_| "Invalid edit arguments.")?;
         if args.old_text.is_empty()
-            || args.old_text == args.new_text
+            || (args.through_text.is_none() && args.old_text == args.new_text)
             || args.new_text.contains('\0')
         {
             return Err("Edit needs different text and a nonempty match.".into());
+        }
+        if args.through_text.is_some() && args.expected_snapshot.is_none() {
+            return Err(dolores_core::MISSING_SPAN_SNAPSHOT.into());
         }
         self.direct_path(&args.path)?;
         let (parent, filename) = args.path.rsplit_once('/').unwrap_or((".", &args.path));
@@ -309,7 +319,12 @@ impl ToolPlugin for EditTextFile {
         {
             return Err("Snapshot changed. Read the file again and prepare a fresh edit. No edit was applied.".into());
         }
-        let after = text::replace(&before, &args.old_text, &args.new_text)?;
+        let after = text::replace(
+            &before,
+            &args.old_text,
+            args.through_text.as_deref(),
+            &args.new_text,
+        )?;
         if after.len() > dolores_core::MAX_FILE_SNAPSHOT_BYTES {
             return Err("Edited file exceeds the 1 MiB snapshot allowance.".into());
         }

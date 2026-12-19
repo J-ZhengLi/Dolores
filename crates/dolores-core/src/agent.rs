@@ -21,6 +21,10 @@ pub const MAX_REGISTERED_TOOLS: usize = 128;
 pub const MAX_FILE_ARGUMENT_BYTES: usize = 64 * 1024;
 pub const MAX_FILE_REVIEW_BYTES: usize = 256 * 1024;
 pub const MISSING_EDIT_SNAPSHOT: &str = "Large file needs expected_snapshot. Use the snapshot from this file's latest successful write or read the relevant lines first.";
+pub const MISSING_SPAN_SNAPSHOT: &str = "through_text requires expected_snapshot at every file size. Use a ranged read with start_line to get this file's snapshot.";
+pub const INVALID_SPAN_END: &str = "through_text must be nonempty, unique in the file and entirely after old_text. Use exact, nonoverlapping matches.";
+pub const UNCHANGED_SPAN: &str =
+    "Span replacement must change the text from old_text through through_text.";
 pub fn tool_argument_limit(name: &str) -> usize {
     match name {
         "create_text_file" | "edit_text_file" => MAX_FILE_ARGUMENT_BYTES,
@@ -1770,8 +1774,8 @@ pub async fn run_agent_with_step_prompt(
                         }
                     } else if call.name == "edit_text_file" {
                         match error.as_str() {
-                            MISSING_EDIT_SNAPSHOT | "Snapshot changed. Read the file again and prepare a fresh edit. No edit was applied." => error,
-                            "Invalid edit arguments." => "Use path, old_text and new_text strings and optional expected_snapshot. Above 16 KiB include expected_snapshot from this file's latest read or successful write.".into(),
+                            MISSING_EDIT_SNAPSHOT | MISSING_SPAN_SNAPSHOT | INVALID_SPAN_END | UNCHANGED_SPAN | "Snapshot changed. Read the file again and prepare a fresh edit. No edit was applied." => error,
+                            "Invalid edit arguments." => "Use path, old_text and new_text strings. Optional through_text ends an inclusive replacement. Include expected_snapshot for any through_text or file above 16 KiB. Get it from a ranged read or this file's latest large write.".into(),
                             "Exact edit text was not found." => "Exact old_text was not found. Read the file and use its actual text, including whitespace and line endings.".into(),
                             "Line-ending adaptation is unavailable for mixed or lone-CR files. Use an exact single-line match or copy the original line endings." => error,
                             "Edit text occurs more than once. Use a larger unique match." | "Edit text occurs more than once." => "old_text matches more than once. Include enough surrounding text for one unique occurrence.".into(),
