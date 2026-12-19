@@ -322,7 +322,11 @@ impl ModelProvider for Summarizer {
 }
 #[test]
 fn compaction_is_automatic_once_charged_and_failure_preserves_summary_history_and_draft() {
-    for invalid in [false, true] {
+    for (invalid, model_calls, remaining) in [
+        (false, None, None),
+        (false, Some(3), Some(2)),
+        (true, None, None),
+    ] {
         let store = Arc::new(SqliteStore::open(std::path::Path::new(":memory:")).unwrap());
         store.create("chat").unwrap();
         for n in 0..30 {
@@ -361,7 +365,10 @@ fn compaction_is_automatic_once_charged_and_failure_preserves_summary_history_an
                 compacted: false,
                 resume_run: None,
                 permissions: Default::default(),
-                task: Default::default(),
+                task: dolores_core::TaskBudget {
+                    model_calls,
+                    ..Default::default()
+                },
                 interaction: Default::default(),
                 continuation: None,
                 id: 1,
@@ -388,13 +395,19 @@ fn compaction_is_automatic_once_charged_and_failure_preserves_summary_history_an
             assert!(saved.text.starts_with("Original goal: Build parser"));
             assert!(saved.provenance.covered_turns > 0);
             assert_eq!(store.context_history("chat").unwrap().1, Some(31));
-            let mut remaining = None;
+            let mut started = vec![];
             while let Ok(e) = events.try_recv() {
                 if e["type"] == "started" {
-                    remaining = e["taskBudget"]["modelCalls"].as_u64();
+                    started.push(e["taskBudget"].clone());
                 }
             }
-            assert_eq!(remaining, Some(63));
+            assert_eq!(
+                started,
+                [json!(dolores_core::TaskBudget {
+                    model_calls: remaining,
+                    ..Default::default()
+                })]
+            );
         }
     }
 }

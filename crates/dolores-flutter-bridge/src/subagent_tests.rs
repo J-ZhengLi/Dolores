@@ -52,6 +52,8 @@ async fn followups_keep_identity_frozen_context_and_cumulative_allowance() {
     assert!(offset > 0);
     assert!(pages.contains("Read left.txt") && pages.contains("世界"));
     assert!(pages.starts_with("System:\n") && pages.contains("User:\n"));
+    assert!(!pages.contains("64 model calls and 128 tool operations"));
+    assert!(pages.contains("model limit Some(32); tool limit Some(64)"));
     for expected in 3..=32 {
         let request = tool
             .prepare(&supervise(

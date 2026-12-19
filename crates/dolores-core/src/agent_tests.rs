@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn runtime_status_keeps_model_and_tool_limits_independent() {
+    let tools_only = budget_note_for(
+        65,
+        1,
+        crate::TaskBudget {
+            tool_calls: Some(80),
+            ..Default::default()
+        },
+    );
+    assert!(tools_only.contains("79 tool operations remain"));
+    assert!(!tools_only.contains("/64"), "{tools_only}");
+    assert!(!tools_only.contains("final model call"));
+
+    let models_only = budget_note_for(
+        2,
+        129,
+        crate::TaskBudget {
+            model_calls: Some(16),
+            ..Default::default()
+        },
+    );
+    assert!(models_only.contains("model call 2/16"));
+    assert!(models_only.contains("14 tool-producing model calls remain"));
+    assert!(
+        !models_only.contains("tool operations remain"),
+        "{models_only}"
+    );
+}
+
+#[test]
 fn built_in_system_instructions_stay_under_one_thousand_estimated_tokens() {
     let specs = [
         "read_text_file",
@@ -1257,6 +1287,46 @@ async fn command_rejections_preserve_actionable_recovery_without_approval() {
         assert_eq!(approval.count.load(Ordering::SeqCst), 0);
     }
 }
+#[tokio::test]
+async fn delegated_calls_leave_the_last_explicit_model_call_for_reporting() {
+    let budget = crate::TaskBudget {
+        model_calls: Some(4),
+        ..Default::default()
+    };
+    let shared = Arc::new(crate::SharedTaskBudget::new(budget));
+    assert!(shared.reserve_model(true));
+    assert!(shared.reserve_model(true));
+    let provider = Scripted {
+        calls: Mutex::new(vec![]),
+        loop_forever: true,
+    };
+    let approval = Approval {
+        allow: true,
+        count: AtomicUsize::new(0),
+    };
+    let read = Arc::new(Read {
+        count: AtomicUsize::new(0),
+    });
+    let (events, _receiver) = mpsc::channel(32);
+    let reply = run_agent_with_shared_budget(
+        &provider,
+        context(),
+        &[read.clone() as Arc<dyn ToolPlugin>],
+        &approval,
+        events,
+        CancellationToken::new(),
+        budget,
+        shared.clone(),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.pause, Some(PauseReason::StepLimit));
+    assert_eq!(shared.usage().model_calls, 4);
+    assert_eq!(read.count.load(Ordering::SeqCst), 1);
+    assert_eq!(approval.count.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn configured_limits_allow_a_fifth_operation_and_stop_the_next_without_effect() {
     for tools in [2, 5] {

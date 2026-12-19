@@ -94,17 +94,27 @@ pub fn reset_agent_budget_note(
     system.replace(&stable_budget_note(previous), &stable_budget_note(next))
 }
 fn budget_note_for(number: usize, used_tools: usize, budget: crate::TaskBudget) -> String {
-    let max_models = budget.model_limit();
     if budget.model_calls.is_none() && budget.tool_calls.is_none() {
         return format!(
             "\n\nAutomatic task execution: model call {number}, {used_tools} tool attempts used. Continue useful work until the task is complete or truly blocked; reserve validation before optional polish. The host detects repeated failed requests and saves progress at context/resource checkpoints. Do not repeat denied or failed operations without resolving their cause. Report actual results and remaining work honestly."
         );
     }
-    format!(
-        "\n\nThis run: model call {number}/{max_models}; {} tool operations remain; {} tool-producing model calls remain including this one. The final model call must report results without tools. For coding, reserve a tool operation and a tool-producing call for validation before more optional work. Failed or incomplete command receipts require repair and a fresh approved rerun of the same check; do not weaken tests merely to make them pass. If that cannot fit, report remaining work and pause for explicit continuation.",
-        budget.tool_limit().saturating_sub(used_tools),
-        max_models.saturating_sub(number),
-    )
+    let mut note = format!("\n\nThis run: model call {number}");
+    if let Some(limit) = budget.model_calls {
+        note.push_str(&format!("/{limit}. {} tool-producing model calls remain including this one. The final model call must report results without tools.", limit.saturating_sub(number)));
+    } else {
+        note.push_str(" (Automatic).");
+    }
+    if let Some(limit) = budget.tool_calls {
+        note.push_str(&format!(
+            " {} tool operations remain.",
+            limit.saturating_sub(used_tools)
+        ));
+    } else {
+        note.push_str(&format!(" {used_tools} tool attempts used (Automatic)."));
+    }
+    note.push_str(" For coding, reserve a tool operation and a tool-producing call for validation before more optional work. Failed or incomplete command receipts require repair and a fresh approved rerun of the same check. Do not weaken tests merely to make them pass. If that cannot fit, report remaining work and pause for explicit continuation.");
+    note
 }
 pub fn prepare_external_tool_context(
     mut context: Vec<Message>,
@@ -712,16 +722,9 @@ pub async fn run_agent_with_step_prompt(
     if rolling {
         shared.enable_automatic();
     }
-    let model_limit = if rolling && budget.model_calls.is_none() {
-        usize::MAX
-    } else {
-        budget.model_limit()
-    };
-    let tool_limit = if rolling && budget.tool_calls.is_none() {
-        usize::MAX
-    } else {
-        budget.tool_limit()
-    };
+    let runtime_budget = if rolling { budget } else { budget.bounded() };
+    let model_limit = runtime_budget.model_calls.unwrap_or(usize::MAX);
+    let tool_limit = runtime_budget.tool_calls.unwrap_or(usize::MAX);
     let mut instructions: Vec<AgentMessage> = context
         .iter()
         .filter(|m| m.role == crate::Role::User)
@@ -1039,8 +1042,10 @@ pub async fn run_agent_with_step_prompt(
             0
         };
         let number = summary.model_calls + 1;
-        let used_tools = summary.tools.len() + summary.archive.as_ref().map_or(0, |a| a.tool_count);
-        let mut runtime_status = budget_note_for(number, used_tools, budget);
+        // The ledger includes archived and delegated attempts. Each child
+        // has its own ledger across follow-ups, charged to the parent too.
+        let used = shared.usage();
+        let mut runtime_status = budget_note_for(used.model_calls, used.tool_calls, runtime_budget);
         if band > 0 && recovery_available {
             if band != capacity_band {
                 capacity_band = band;
@@ -1552,16 +1557,14 @@ pub async fn run_agent_with_step_prompt(
                 summary,
             });
         }
-        if number == model_limit
-            || summary.tools.len() + turn.calls.len() > tool_limit
-            || !shared.reserve_tools(turn.calls.len())
-        {
+        let final_report = used.model_calls >= model_limit;
+        let tools_exhausted = turn.calls.len() > tool_limit.saturating_sub(used.tool_calls);
+        if final_report || tools_exhausted || !shared.reserve_tools(turn.calls.len()) {
             if let Some(error) = shared.error() {
                 return Err(error);
             }
-            let reason = if (number == model_limit && budget.model_calls.is_some())
-                || (summary.tools.len() + turn.calls.len() > tool_limit
-                    && budget.tool_calls.is_some())
+            let reason = if (final_report && budget.model_calls.is_some())
+                || (tools_exhausted && budget.tool_calls.is_some())
                 || (budget.model_calls.is_some() && budget.tool_calls.is_some())
             {
                 PauseReason::StepLimit

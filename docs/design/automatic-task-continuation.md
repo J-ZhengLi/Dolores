@@ -150,6 +150,10 @@ for observed failures, removed limits and qualification boundaries.
 - A deterministic task completes beyond 64 model calls, 128 tool attempts, two
   compactions and one journal window with exactly one user Start and no Continue.
   Assert every effect executes once and every full receipt remains inspectable.
+- Start from an older chat that needs a summary before the first tool request.
+  Cross both former call thresholds in Automatic. Repeat with only a tool cap
+  and verify that the first excess operation pauses with the configured limit
+  as its reason, even after earlier receipts have been archived.
 - Explicit numeric caps pause at the exact cumulative total, including summaries
   and delegated work. Stop during rollover, summary generation, tool review and
   execution prevents the next dispatch and preserves uncertain-effect evidence.

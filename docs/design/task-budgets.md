@@ -6,6 +6,17 @@ Brick 10.1 adds a versioned synthetic corpus and effective scoped task allowance
 
 With an explicit model cap, the final available model call reports results without tools. Resource/context checkpoints and explicit tool/step/output limits retain the partial response and receipts. Each explicit Continue increments the saved segment count, uses fresh preparation/decisions and never replays pending calls. At the segment ceiling, change Task limits deliberately after reviewing saved work; refusal occurs before another provider request. Legacy paused messages start at segment one. Journal windows seal at 2,048 events under one stable run ID and monotonic event sequence. Full evidence stays in SQLite; inspection uses bounded pages. Execution maintenance atomically saves full summary fragments and the next compact context before retaining only active evidence. A failed save or summary stops before another request. Manual recovery prompts use bounded previews, preserving complete evidence in task history. Legacy store/approval plugins without durable-segment support retain the bounded 64/128 fallback.
 
+Model and tool counts are independent. Setting only one leaves the other
+Automatic in both enforcement and instructions to the model. Summarizing saved
+chat history costs one call against a numeric model allowance. With Automatic,
+the summary leaves the field blank. If the task later requests desktop sharing,
+the finite handoff still accounts for that summary exactly once.
+
+The parent uses cumulative counts for its remaining allowance and final report,
+including delegated calls and archived receipts. Children keep their own
+smaller limits across follow-ups. Child instructions name a shared parent limit
+only for a field with a numeric value.
+
 Failure detection stops before a third identical failed request or after six
 consecutive attempts without progress. Canonical argument JSON and the tool
 name identify retries independently of call IDs. The check also runs between

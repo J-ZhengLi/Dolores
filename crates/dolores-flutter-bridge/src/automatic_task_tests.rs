@@ -124,12 +124,11 @@ impl ToolApproval for Allow {
     }
 }
 
+const SUMMARY: &str = r#"{"decisions":["Preserve original instructions"],"progress":["Evidence saved"],"remaining":["Continue reading and verify"]}"#;
+
 #[test]
 fn one_start_crosses_call_tool_compaction_and_journal_windows_without_continue() {
-    run_long_task(
-        800,
-        r#"{"decisions":["Preserve original instructions"],"progress":["Evidence saved"],"remaining":["Continue reading and verify"]}"#,
-    );
+    run_long_task(800, SUMMARY);
 }
 
 #[test]
@@ -143,23 +142,45 @@ fn complete_model_summary_format_does_not_pause_a_running_task() {
     }
 }
 
+enum Start {
+    Fresh,
+    OlderChat { tool_calls: Option<usize> },
+}
+
 fn run_long_task(count: usize, text: &'static str) {
-    run_task_in_window(count, text, 40000, true);
+    run_task_in_window(count, text, 40000, true, Start::Fresh);
 }
 
 #[test]
 fn evidence_pagination_does_not_summarize_a_roomy_model_window() {
-    run_task_in_window(80, "Unused summary fixture", 500000, false);
+    run_task_in_window(80, "Unused summary fixture", 500000, false, Start::Fresh);
+}
+
+#[test]
+fn saved_history_compaction_keeps_automatic_work_running_and_honors_tool_limits() {
+    for tool_calls in [None, Some(80)] {
+        run_task_in_window(160, SUMMARY, 40000, true, Start::OlderChat { tool_calls });
+    }
 }
 
 #[test]
 fn sustained_roomy_window_task_does_not_grow_checkpoint_snapshots_without_bound() {
-    run_task_in_window(800, "Unused summary fixture", 2000000, false);
+    run_task_in_window(800, "Unused summary fixture", 2000000, false, Start::Fresh);
 }
 
-fn run_task_in_window(count: usize, text: &'static str, window: u32, compacts: bool) {
+fn run_task_in_window(count: usize, text: &'static str, window: u32, compacts: bool, start: Start) {
     let store = Arc::new(SqliteStore::open(std::path::Path::new(":memory:")).unwrap());
     store.create("chat").unwrap();
+    let mut task = dolores_core::TaskBudget::default();
+    if let Start::OlderChat { tool_calls } = start {
+        // Force a saved-history summary before the first agent request.
+        for n in 0..30 {
+            store
+                .commit_turn("chat", &format!("Previous question {n}"), &"a".repeat(4000))
+                .unwrap();
+        }
+        task.tool_calls = tool_calls;
+    }
     store.save_draft("chat", "Keep my unrelated draft").unwrap();
     let run = dolores_core::RunSnapshot {
         parent_run: None,
@@ -234,11 +255,11 @@ fn run_task_in_window(count: usize, text: &'static str, window: u32, compacts: b
                 selected_skills: vec![],
                 delegation: None,
                 log: Some(log),
-                compaction_provider: None,
+                compaction_provider: Some(summary.clone()),
                 compacted: false,
                 resume_run: None,
                 permissions: Default::default(),
-                task: Default::default(),
+                task,
                 interaction: Default::default(),
                 continuation: None,
                 id: 1,
@@ -258,13 +279,20 @@ fn run_task_in_window(count: usize, text: &'static str, window: u32, compacts: b
         drain.await.unwrap()
     });
     let messages = store.messages_page("chat", None, false, 2).unwrap().items;
+    assert_eq!(
+        store.session_summary("chat").unwrap().is_some(),
+        matches!(start, Start::OlderChat { .. })
+    );
     assert_eq!(messages.len(), 2);
     let metadata = messages.last().unwrap().metadata.as_ref().unwrap();
-    assert!(
-        metadata.paused.is_none(),
-        "A completed tool-free summary must not pause for its formatting: {}",
+    let limit = task.tool_calls.filter(|&limit| limit < count);
+    assert_eq!(
+        metadata.paused.as_ref().map(|p| p.reason),
+        limit.map(|_| dolores_core::PauseReason::StepLimit),
+        "Unexpected pause state: {}",
         messages.last().unwrap().content
     );
+    let count = limit.unwrap_or(count);
     assert_eq!(tool.effects.load(Ordering::SeqCst), count);
     if compacts {
         assert!(summary.calls.load(Ordering::SeqCst) > 2);

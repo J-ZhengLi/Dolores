@@ -415,7 +415,14 @@ impl DelegateTasks {
         };
         let mut system =
             dolores_core::reset_agent_budget_note(&rt.context[0].content, rt.budget, budget);
-        system.push_str(&format!("\nShared parent totals: {} model calls and {} tool operations INCLUDING parent and sibling attempts. One model call stays reserved for the parent report; concurrency can consume the shared allowance before your local cap.",rt.budget.model_limit(), rt.budget.tool_limit()));
+        if let Some(limit) = rt.budget.model_calls {
+            system.push_str(&format!("\nThe parent has {limit} model calls across all agents, including one reserved for its final report."));
+        }
+        if let Some(limit) = rt.budget.tool_calls {
+            system.push_str(&format!(
+                "\nThe parent has {limit} tool operations across all agents."
+            ));
+        }
         system.push_str(&format!("\n\nYou are a scoped child of a Dolores task, not its coordinator. Ownership: {}. Access: {}. Use only paths within that scope. No delegation, commands, external tools or permission changes. Your report is not independent verification. Summarize exact work, actual evidence and remaining gaps in at most 150 words. Do not claim tests you did not run.", task.scope, if task.read_only {"read-only"} else {"reviewed file writes"}));
         system.push_str("\nA file scope does not allow listing or searching its parent directory, including '.'. Use the assigned direct file path. Do not spend steps locating a file whose exact path was supplied. The parent owns cross-file integration and command verification.");
         if !task.read_only {

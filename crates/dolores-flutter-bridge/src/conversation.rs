@@ -1795,7 +1795,16 @@ pub(super) async fn execute(
             )
             .await?;
         }
-        task.model_calls = Some(task.model_limit() - 1);
+        // Only legacy tool runs need a finite fallback. A history summary must
+        // not turn Automatic into a numeric limit for the rest of the task.
+        if !tools.is_empty()
+            && !approval
+                .as_ref()
+                .is_some_and(|a| a.task_segments_available())
+        {
+            task.model_calls = Some(task.model_limit());
+        }
+        task.model_calls = task.model_calls.map(|limit| limit - 1);
         let spent = started_at.elapsed().as_secs();
         if let Some(seconds) = task.elapsed_seconds {
             let remaining = u64::from(seconds).saturating_sub(spent);
@@ -2091,7 +2100,12 @@ pub(super) async fn execute(
             let log = log
                 .as_ref()
                 .ok_or("Window sharing needs a durable task journal.")?;
-            let usage = shared.usage();
+            let mut usage = shared.usage();
+            // The shared ledger starts after history compaction. Numeric caps
+            // already paid for it, but Automatic is first bounded at handoff.
+            if compacted && task.model_calls.is_none() {
+                usage.model_calls += 1;
+            }
             let saved_budget = dolores_core::TaskBudget {
                 elapsed_seconds: Some(
                     task.handoff_deadline(settings.unwrap_or_default().timeout_seconds),
