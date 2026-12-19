@@ -91,11 +91,13 @@ Judge these separately from tasks where independent completion is possible.
    No corrective hints, pasted errors, manual edits or extra “continue” prompts
    on the scored tasks. Scripted responses in interruption cases follow the
    frozen script. Count unscripted rescue as an assisted failure.
-4. **Bound live use.** Require an explicit model, maximum calls, active time,
-   total spend or token ceiling and an independent wall-clock deadline before
-   sending anything. Enforce caps across retries and continuations. Stop if
-   usage cannot be bounded. Separate model inactivity, review wait, harness
-   timeout and driver deadline. An exhausted campaign leaves incomplete evidence.
+4. **Agree on live use.** Freeze the model and usage policy before sending
+   anything. For metered providers, bound calls, tokens, active time, elapsed
+   time and campaign duration across retries and continuations. Stop if usage
+   cannot be bounded. For explicitly approved local inference, `--no-limits`
+   removes all five evaluation caps. Use the same policy for both builds.
+   Separate model inactivity, review wait, harness timeout and driver deadline.
+   An interrupted campaign leaves incomplete evidence.
 5. **Preserve results.** Use a fresh absolute directory under ignored
    `output/` for each run. Record per-case outcomes, sanitized error categories,
    checks, diffs or digests of public fixtures, versions and timing. Exclude
@@ -273,22 +275,33 @@ even though the saved export passed the independent checks. Preserve those
 failures. The comparison configuration keeps the same project and tests
 without changing Windows grants or attributing container results to LPAC.
 
-### Run a bounded live comparison
+### Run a live comparison
 
 Use `python scripts/daily_driver_campaign.py --directory "$PWD/output/dd-live" freeze --help`
 for the required arguments. Use a fresh destination. Supply the endpoint in
-`DOLORES_TEST_BASE_URL` and the launch-only key in `DOLORES_TEST_API_KEY`.
-Never put a key in an argument or report. Use a suitable explicitly agreed
-model and verify the provider's hard combined token maximum first.
+`DOLORES_TEST_BASE_URL` and agree on the exact model ID.
+
+- For local inference with no evaluation caps, pass `--no-limits` to
+  `freeze` in place of all six budget arguments. Use numeric loopback or a
+  trusted private IPv4 address. Leave `DOLORES_TEST_API_KEY` unset for a
+  LAN server. HTTP sends the public fixture content in clear text. Confirm
+  `noLimits` is true and all maxima are null. The driver counts calls and
+  records reported usage. It imposes no token reservation or deadline.
+  The app's normal inactivity handling, recovery and tool approvals still apply.
+- For a metered provider, use HTTPS and the launch-only key in
+  `DOLORES_TEST_API_KEY`. Never put a key in an argument or report. Verify
+  the provider's hard combined token maximum before setting the numeric limits.
 
 1. Run `freeze` with the candidate's `--matrix`. Supply the original
    `--baseline-matrix` and `--baseline-bundle` together for a paired run.
    The latter points to the normal Windows Release folder in its own checkout.
-   Keep each build's matching Flutter sources available. Record any known
+   If the candidate is in a separate checkout, pass its normal Windows Release
+   folder as `--candidate-bundle` to both `freeze` and `next`. Keep each
+   build's matching Flutter sources available. Record any known
    model revision and context limit alongside the manifest. The driver records
    advertised tools and explicit generation settings from the first request.
 2. Check the returned fingerprint, model, attempt count and maximum usage.
-   Calls, active seconds, wall seconds and tokens apply per attempt.
+   With numeric limits, calls, active seconds, wall seconds and tokens apply per attempt.
    `--campaign-seconds` runs continuously from freeze, including review time.
    Freeze sends nothing. Stop if the totals exceed the agreed limits.
 3. Keep the same directory argument before each command. Run
@@ -310,8 +323,8 @@ model and verify the provider's hard combined token maximum first.
 
 Use a separate fresh directory and add `--unseen` to `freeze` with the
 candidate matrix alone. Confirm the returned allowance covers three attempts.
-Use the same bounded `next`, `review` and `summary` commands. Keep this budget
-within the agreed total alongside the comparison. None of these attempts
+Use the same usage policy and `next`, `review` and `summary` commands. Include
+these tasks in any agreed total alongside the comparison. None of these attempts
 count toward either ten-attempt threshold.
 
 The [frozen task definitions](../../../scripts/fixtures/daily-driver-unseen.json)

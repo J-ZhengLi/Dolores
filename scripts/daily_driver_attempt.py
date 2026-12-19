@@ -198,7 +198,8 @@ def worker(directory, profile, bundle, case, model, endpoint, password, deadline
         prompt = UNSEEN[case]['prompt'] if case in UNSEEN else CASES[case].prompt
         call('start', id=1, session=session, input=prompt)
         # The parent enforces the deadline. This fallback only handles a lost parent.
-        done, _ = host.finish(1, callback=review, seconds=deadline - time.monotonic() + 5)
+        seconds = float('inf') if deadline is None else deadline - time.monotonic() + 5
+        done, _ = host.finish(1, callback=review, seconds=seconds)
         report.update(elapsedSeconds=time.monotonic() - start, error=bool(done.get('error')))
         return saved_result(call, report)
     finally:
@@ -262,8 +263,10 @@ def attempt(directory, case, base, key, limits, report, bundle=BUNDLE, campaign_
         raise ValueError('Seed differs from the frozen project')
     report['gitBefore'] = git_digest(directory / 'project')
     start = time.monotonic()
-    wall = start + limits.wall_seconds
+    wall = None if limits.no_limits else start + limits.wall_seconds
     if campaign_deadline is not None:
+        if limits.no_limits:
+            raise ValueError('Uncapped attempts cannot have a campaign deadline')
         wall = min(wall, campaign_deadline)
     report.update(case=case, provider={}, status='invalid')
     # Only the parent holds the upstream credential. The final answer travels
@@ -284,7 +287,8 @@ def attempt(directory, case, base, key, limits, report, bundle=BUNDLE, campaign_
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                   start_new_session=os.name != 'nt') as child:
                 try:
-                    output, _ = child.communicate(json.dumps(args).encode(), timeout=max(0, deadline - time.monotonic()))
+                    timeout = None if deadline is None else max(0, deadline - time.monotonic())
+                    output, _ = child.communicate(json.dumps(args).encode(), timeout=timeout)
                 except subprocess.TimeoutExpired:
                     report.update(status='failed', reason='wall deadline' if deadline == wall else 'active limit')
                     output = None

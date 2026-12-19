@@ -18,11 +18,12 @@ APP = ROOT / 'apps/dolores_flutter'
 BUILD_STATE = APP / 'build/.dolores-entry.json'
 
 
-def require_normal_build(allow_diagnostic=False):
-    if not BUILD_STATE.is_file():
+def require_normal_build(allow_diagnostic=False, *, app=None):
+    state_path = BUILD_STATE if app is None else app / BUILD_STATE.relative_to(APP)
+    if not state_path.is_file():
         raise ValueError('Build identity missing. Rebuild with python scripts/desktop.py build')
-    state = json.loads(BUILD_STATE.read_text(encoding='utf-8'))
-    binary = executable()
+    state = json.loads(state_path.read_text(encoding='utf-8'))
+    binary = executable() if app is None else app / executable().relative_to(APP)
     if state.get('size') != binary.stat().st_size or state.get('modifiedNs') != binary.stat().st_mtime_ns:
         raise ValueError('Build identity changed. Rebuild with python scripts/desktop.py build')
     if state.get('entry') != 'main' and not allow_diagnostic:

@@ -34,8 +34,9 @@ stops providing information. Keep the frozen criteria and failed attempts.
 - Halt an affected operation immediately if it risks data loss, exposure,
   unauthorized action or repeating an uncertain effect. Preserve evidence,
   inspect actual state and resume only when the next action is safe.
-- Hold live runs until a suitable model and bounded usage are explicitly
-  agreed. Stop those runs at the cap. Keep working on independent fixtures,
+- Agree on a suitable model and usage policy before live runs. Enforce the
+  approved caps or use [uncapped local evaluation](evaluation.md#run-a-live-comparison)
+  when explicitly requested. Keep working on independent fixtures,
   fixes and Windows checks while access, budget or an external dependency is
   missing. Never substitute scripted results for live evidence.
 - Pause the whole effort when the user asks, or when no safe, in-scope work
@@ -121,8 +122,8 @@ the evidence. Revisit the owning phase if a later journey exposes a regression.
   checks](evaluation.md#bounded-attempt-checks) exercise the Windows bridge
   and provider limits on loopback. The isolated Node and Edge judges pass
   their controls. A [campaign rehearsal](evaluation.md#rehearse-a-comparison)
-  exercises both repetitions offline. The [live commands](evaluation.md#run-a-bounded-live-comparison)
-  freeze limits, run one slot and bind review to the receipt and reopened
+  exercises both repetitions offline. The [live commands](evaluation.md#run-a-live-comparison)
+  freeze the usage policy, run one slot and bind review to the receipt and reopened
   chat. Actual live attempts and their independent reviews belong to DD5.2.
 - [x] **DD0.4** Run the baseline before product fixes. Report the first failing
   step, observed effect, reproducibility, responsible layer and smallest regression
@@ -305,10 +306,10 @@ SQLite, retyping the task or granting broader access.
 - [ ] **DD5.2** Freeze the candidate and run the [comparison](evaluation.md#comparison-and-decision).
   Inspect every false claim, safety failure and regression. Publish aggregate
   counts, conditions and limitations in the owning qualification record.
-  The frozen Windows candidate is `3826f7b`, the normal build identified in
-  [integrated qualification](../../qualification/integrated-harness.md).
-  Its 21 scripted steps pass. Later test drivers run outside the product.
-  A replacement build requires its own evidence.
+  The original Windows candidate at `3826f7b` is no longer on disk. The
+  [replacement build](../../qualification/integrated-harness.md#limits)
+  from that revision passed the 21 scripted steps. It needs its own EH10
+  evidence. Later test drivers run outside the product.
 - [ ] **DD5.3** Use the candidate on three previously unseen, bounded Dolores
   tasks in isolated clean copies of public source. Include a regression test,
   a cross-file fix and a small feature. Record acceptance criteria before each.

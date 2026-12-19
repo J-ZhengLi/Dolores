@@ -57,8 +57,9 @@ def build_id(bundle):
 def freeze(directory, builds, base, limits, campaign_seconds, track, unseen=False):
     if (not directory.is_absolute() or ROOT / 'output' not in directory.resolve().parents
             or set(builds) not in ({'candidate'}, {'baseline', 'candidate'})
-            or type(campaign_seconds) is not int or campaign_seconds <= 0):
-        raise ValueError('Expected a fresh campaign under output/, a candidate and a bounded duration')
+            or (limits.no_limits and campaign_seconds is not None)
+            or (not limits.no_limits and (type(campaign_seconds) is not int or campaign_seconds <= 0))):
+        raise ValueError('Expected a fresh campaign under output/, a candidate and a consistent budget mode')
     if track not in ('live', 'loopback') or (track == 'loopback' and urlsplit(base).hostname != '127.0.0.1'):
         raise ValueError('Loopback checks must use the local fixture')
     env = environment()
@@ -94,12 +95,12 @@ def freeze(directory, builds, base, limits, campaign_seconds, track, unseen=Fals
         prompts = {c: spec['prompt'] for c, spec in UNSEEN.items()}
         checks = {c: spec['check'] for c, spec in UNSEEN.items()}
         order = [f'candidate-{case}-1' for case in UNSEEN]
-    calls = len(order) * min(limits.calls, limits.tokens // limits.provider_token_bound)
+    calls = None if limits.no_limits else len(order) * min(limits.calls, limits.tokens // limits.provider_token_bound)
     manifest = dict(track=track, environment=env, builds=records, before=projects, order=order,
                     prompts=prompts, limits=asdict(limits), unseen=unseen,
                     endpointSha256=digest(base.encode()), campaignSeconds=campaign_seconds,
-                    maxCalls=calls, maxReservedTokens=calls * limits.provider_token_bound,
-                    maxActiveSeconds=len(order) * limits.active_seconds,
+                    maxCalls=calls, maxReservedTokens=None if limits.no_limits else calls * limits.provider_token_bound,
+                    maxActiveSeconds=None if limits.no_limits else len(order) * limits.active_seconds,
                     profile='fresh project chat, Review, automatic memory off, default request and task settings',
                     isolatedChecks=checks, projectImage=NODE_IMAGE,
                     startedUtc=time.time(), startedMonotonic=time.monotonic())
@@ -137,15 +138,19 @@ def run_next(directory, fingerprint, bundles, base, key):
     if build_id(bundles[role]) != build['files']:
         raise ValueError('Build changed since freeze')
     check_source(bundles[role], build['implementation']['revision'])
-    elapsed = (time.time() - manifest['startedUtc'], time.monotonic() - manifest['startedMonotonic'])
-    if min(elapsed) < 0 or max(elapsed) >= manifest['campaignSeconds']:
-        raise RuntimeError('Campaign deadline expired or clock changed')
-    deadline = time.monotonic() + manifest['campaignSeconds'] - max(elapsed)
+    limits = Limits(**manifest['limits'])
+    validate_endpoint(base, key, no_limits=limits.no_limits)
+    deadline = None
+    if not limits.no_limits:
+        elapsed = (time.time() - manifest['startedUtc'], time.monotonic() - manifest['startedMonotonic'])
+        if min(elapsed) < 0 or max(elapsed) >= manifest['campaignSeconds']:
+            raise RuntimeError('Campaign deadline expired or clock changed')
+        deadline = time.monotonic() + manifest['campaignSeconds'] - max(elapsed)
     row = dict(track=manifest['track'], case=case, repeat=int(repeat), role=role, status='invalid',
                manifest=fingerprint, review=review_form(case))
     folder.mkdir()
     try:
-        answer = attempt(folder / 'attempt', case, base, key, Limits(**manifest['limits']), row,
+        answer = attempt(folder / 'attempt', case, base, key, limits, row,
                          bundles[role], deadline, manifest['before'][case], container=True, render=True)
         if row.get('implementation') != build['implementation']:
             row.update(status='invalid', identityFailure='Unconfirmed build identity')
@@ -230,22 +235,31 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--directory', type=Path, required=True, help='Absolute campaign path under output/')
     commands = parser.add_subparsers(dest='command', required=True)
-    setup = commands.add_parser('freeze', help='Prepare a live manifest without sending requests')
+    setup = commands.add_parser('freeze', allow_abbrev=False, help='Prepare a live manifest without sending requests')
     setup.add_argument('--matrix', type=Path, required=True)
     setup.add_argument('--baseline-matrix', type=Path)
     setup.add_argument('--unseen', action='store_true', help='Only the three separate DD5 transfer tasks')
     setup.add_argument('--model', required=True)
-    for flag in ('calls', 'active-seconds', 'wall-seconds', 'tokens', 'provider-token-bound', 'campaign-seconds'):
-        setup.add_argument('--' + flag, type=int, required=True)
-    advance = commands.add_parser('next', allow_abbrev=False, help='Send one bounded attempt')
+    setup.add_argument('--no-limits', action='store_true',
+                       help='Remove all evaluation caps, including the campaign deadline. Costs can be unbounded.')
+    budget_flags = ('calls', 'active-seconds', 'wall-seconds', 'tokens', 'provider-token-bound', 'campaign-seconds')
+    for flag in budget_flags:
+        setup.add_argument('--' + flag, type=int, help='Required unless using --no-limits')
+    advance = commands.add_parser('next', allow_abbrev=False, help='Send one attempt')
     advance.add_argument('--send-one', action='store_true', required=True)
     for cmd in (setup, advance):
         cmd.add_argument('--baseline-bundle', type=Path)
+        cmd.add_argument('--candidate-bundle', type=Path, default=BUNDLE,
+                         help='Windows Release folder in the frozen candidate checkout')
     review = commands.add_parser('review', help='Read receipt and completed review as JSON from stdin')
     review.add_argument('--slot', required=True, help='Claim values are ' + ', '.join(CLAIMS))
     for cmd in (advance, review, commands.add_parser('summary')):
         cmd.add_argument('--fingerprint', required=True)
     args = parser.parse_args(argv)
+    if args.command == 'freeze':
+        supplied = [getattr(args, flag.replace('-', '_')) is not None for flag in budget_flags]
+        if (args.no_limits and any(supplied)) or (not args.no_limits and not all(supplied)):
+            parser.error('Supply all six budget flags or --no-limits alone')
     directory = args.directory
     if args.command == 'summary':
         return results(directory, args.fingerprint)
@@ -253,22 +267,28 @@ def main(argv=None):
         return record_review(directory, args.fingerprint, args.slot, json.load(sys.stdin))
     base = os.environ.pop('DOLORES_TEST_BASE_URL', '')
     key = os.environ.pop('DOLORES_TEST_API_KEY', '')
-    validate_endpoint(base, key)
-    desktop.require_normal_build()
+    if args.command == 'freeze':
+        validate_endpoint(base, key, no_limits=args.no_limits)
+    candidate = args.candidate_bundle.resolve()
+    suffix = BUNDLE.relative_to(desktop.APP)
+    app = candidate.parents[len(suffix.parts) - 1] if len(candidate.parts) > len(suffix.parts) else None
+    if app is None or candidate != app / suffix:
+        parser.error('Expected the candidate Windows Release folder')
+    desktop.require_normal_build(app=app)
     if args.command == 'freeze':
         if bool(args.baseline_bundle) != bool(args.baseline_matrix):
             parser.error('Supply both baseline paths or neither')
-        builds = {'candidate': (BUNDLE, args.matrix)}
+        builds = {'candidate': (candidate, args.matrix)}
         if args.baseline_bundle:
             builds['baseline'] = (args.baseline_bundle.resolve(), args.baseline_matrix)
         limits = Limits(args.model, args.calls, args.active_seconds, args.wall_seconds,
-                        args.tokens, args.provider_token_bound)
+                        args.tokens, args.provider_token_bound, no_limits=args.no_limits)
         fingerprint = freeze(directory, builds, base, limits, args.campaign_seconds, 'live', args.unseen)
         manifest = load_manifest(directory, fingerprint)
-        return dict(fingerprint=fingerprint, attempts=len(manifest['order']), model=args.model,
+        return dict(fingerprint=fingerprint, attempts=len(manifest['order']), model=args.model, noLimits=args.no_limits,
                     maxCalls=manifest['maxCalls'], maxReservedTokens=manifest['maxReservedTokens'],
                     maxActiveSeconds=manifest['maxActiveSeconds'], campaignSeconds=args.campaign_seconds)
-    bundles = {'candidate': BUNDLE}
+    bundles = {'candidate': candidate}
     if args.baseline_bundle:
         bundles['baseline'] = args.baseline_bundle.resolve()
     name, answer = run_next(directory, args.fingerprint, bundles, base, key)

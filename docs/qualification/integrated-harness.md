@@ -77,12 +77,18 @@ for comparison. The old build tree can be removed after review.
   with a sampled peak working set of 701 MiB. Other tests ran concurrently.
   Foreground focus was uncontrolled. The soak used a ten-second command. Sustained
   idle, low-end hardware and multi-hour reliability remain unqualified.
-- **Live models and release** remain open. No live attempts were made.
-  The [daily-driver candidate](../plans/daily-driver/README.md#dd5--decide-whether-to-use-dolores-daily)
-  uses the same frozen build. Its repeat passed the 21 scripted steps,
+- **Live models and release** remain open. The original
+  [daily-driver candidate](../plans/daily-driver/README.md#dd5--decide-whether-to-use-dolores-daily)
+  used the same frozen build. Its repeat passed the 21 scripted steps,
   17 rendered journeys, second interruption, long run, extension lifecycle,
   local isolation, notification fixture and schema 38 upgrade with cold reopen.
   [Daily-driver acceptance](../plans/daily-driver/evaluation.md#comparison-and-decision)
   still requires the paired live sample and all three unseen tasks.
   General private-profile migration, other operating systems, signing and
   clean-machine installation remain outside this evidence.
+- **Replacement candidate** — The original Windows bundle was unavailable
+  on December 19, 2026. A separate normal build of `3826f7b` passed all 21
+  scripted steps. All 819 embedded files matched Git after line ending
+  normalization. Its bridge SHA-256 is
+  `7a6dee93eca474a1079d4ed372af828f1571ea22beeab1ec49b6704855dccdec`.
+  The earlier EH10 result applies only to the original build.

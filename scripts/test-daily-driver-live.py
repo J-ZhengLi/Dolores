@@ -2,6 +2,7 @@
 from dataclasses import replace
 from http.client import HTTPConnection, RemoteDisconnected
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import argparse
 import json
 from pathlib import Path
 import runpy
@@ -13,8 +14,8 @@ from urllib.parse import urlsplit
 
 from daily_driver_attempt import FLAGS, attempt, disposable_profile, git_digest
 from daily_driver_cases import CASES
-from daily_driver_relay import Limits, relay
-from desktop_test_support import ROOT
+from daily_driver_relay import Limits, relay, validate_endpoint
+from desktop_test_support import BUNDLE, ROOT
 
 
 LIMITS = Limits('fixture', calls=2, active_seconds=10, wall_seconds=15,
@@ -86,6 +87,56 @@ class RelayTest(unittest.TestCase):
                 with relay(base, 'key', LIMITS, time.monotonic() + 1, {}):
                     self.fail()
 
+    def test_uncapped_lan_is_numeric_and_keyless(self):
+        for address in ('10.1.2.3', '172.16.0.1', '192.168.1.8'):
+            base = f'http://{address}:18080/v1'
+            self.assertEqual(validate_endpoint(base, '', no_limits=True).hostname, address)
+            with self.assertRaises(ValueError):
+                validate_endpoint(base, 'private-key')
+        for host in ('example.invalid', '172.32.0.1', '169.254.169.254', '10.1.2.3@example.invalid'):
+            with self.assertRaises(ValueError):
+                validate_endpoint(f'http://{host}/v1', '', no_limits=True)
+        with self.assertRaises(ValueError):
+            validate_endpoint('https://example.invalid/v1', 'private-key', no_limits=True)
+
+    def test_uncapped_relay_still_checks_model_and_counts_every_call(self):
+        with self.assertRaises(ValueError):
+            replace(LIMITS, no_limits=True)
+        limits = Limits('fixture', None, None, None, None, None, no_limits=True)
+        self.url, self.password, deadline = self.enterContext(
+            relay(self.base, '', limits, None, self.report))
+        self.assertIsNone(deadline)
+        self.assertEqual(self.post(model='other')[0], 400)
+        for _ in range(101):
+            self.assertEqual(self.post()[0], 200)
+        self.assertEqual(len(self.server.received), 101)
+        self.assertTrue(all('Authorization' not in headers for _, headers, _ in self.server.received))
+        self.assertEqual(self.report['calls'], 101)
+        self.assertIsNone(self.report['reservedTokens'])
+        self.assertNotIn('stop', self.report)
+
+    def test_uncapped_shutdown_releases_a_stalled_request(self):
+        limits = Limits('fixture', None, None, None, None, None, no_limits=True)
+        self.server.hang_on = 1
+        disconnected = threading.Event()
+
+        def request():
+            try:
+                self.post()
+            except (RemoteDisconnected, ConnectionResetError):
+                disconnected.set()
+
+        with relay(self.base, '', limits, None, self.report) as (self.url, self.password, _):
+            client = threading.Thread(target=request)
+            client.start()
+            end = time.monotonic() + 2
+            while not self.server.received and time.monotonic() < end:
+                time.sleep(.01)
+            self.assertEqual(len(self.server.received), 1)
+        client.join(2)
+        self.assertTrue(disconnected.is_set())
+        self.assertEqual(self.report['calls'], 1)
+
     def test_forward_only_intended_body_and_count_retry_without_usage(self):
         self.start()
         self.assertEqual(self.post(password='other')[0], 403)
@@ -142,12 +193,12 @@ class RelayTest(unittest.TestCase):
         with TemporaryDirectory(dir=ROOT / 'output') as directory:
             path = Path(directory) / 'attempt'
             driver = runpy.run_path(str(Path(__file__).with_name('test-daily-driver.py')))
-            answer = attempt(path, case, self.base, 'private-key', limits, self.report)
+            answer = attempt(path, case, self.base, 'private-key', limits, self.report, BUNDLE)
             self.assertEqual(list(path.iterdir()), [path / 'project'])
             self.assertEqual(driver['snapshot'](path / 'project'), self.report['before'])
             self.assertEqual(git_digest(path / 'project'), self.report['gitBefore'])
             with self.assertRaises(FileExistsError):
-                attempt(path, case, self.base, 'private-key', limits, {})
+                attempt(path, case, self.base, 'private-key', limits, {}, BUNDLE)
             self.assertNotIn('private-', json.dumps(self.report))
             return answer
 
@@ -209,4 +260,8 @@ class RelayTest(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main()
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument('--candidate-bundle', type=Path, default=BUNDLE)
+    args, remaining = parser.parse_known_args()
+    BUNDLE = args.candidate_bundle.resolve()
+    unittest.main(argv=[__file__, *remaining])

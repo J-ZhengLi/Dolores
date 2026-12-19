@@ -36,6 +36,8 @@ class CampaignTest(unittest.TestCase):
 
     def cli(self, *args, entry=None):
         env = dict(DOLORES_TEST_BASE_URL=self.local.base, DOLORES_TEST_API_KEY='secret-key')
+        if args[0] in ('freeze', 'next'):
+            args = (*args, '--candidate-bundle', str(BUNDLE))
         with patch('daily_driver_campaign.os', environ=env), patch('sys.stdin', io.StringIO(json.dumps(entry))):
             return main(['--directory', str(self.path), *args])
 
@@ -53,6 +55,27 @@ class CampaignTest(unittest.TestCase):
         data = (self.path / 'manifest.json').read_bytes()
         self.assertNotIn(b'secret-key', data)
         self.assertNotIn(self.local.base.encode(), data)
+
+    def test_uncapped_requires_explicit_choice_and_reopens_one_slot(self):
+        self.path = self.path.with_name('uncapped')
+        args = ['freeze', '--matrix', str(self.matrix), '--model', 'fixture']
+        for flags in ([], ['--no-limits', '--calls', '1'], ['--no-limits', '--campaign-seconds', '1'],
+                      ['--no-lim'], ['--calls', '3']):
+            with patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit):
+                self.cli(*args, *flags)
+        info = self.cli(*args, '--no-limits')
+        self.assertTrue(info['noLimits'])
+        for name in ('maxCalls', 'maxReservedTokens', 'maxActiveSeconds', 'campaignSeconds'):
+            self.assertIsNone(info[name])
+        self.assertFalse(self.local.server.received)
+        self.local.chunk({'content': CASES['R1'].answer}, 'stop')
+        self.fingerprint = info['fingerprint']
+        with patch('daily_driver_campaign.time.time', return_value=read(self.path / 'manifest.json')['startedUtc'] + 604800):
+            name, answer = self.advance()
+        self.assertEqual((name, answer), ('candidate-R1-1', CASES['R1'].answer))
+        self.assertEqual(len(self.local.server.received), 1)
+        self.assertEqual(self.summary()['totals'], {'unreviewed': 1, 'missing': 19})
+        self.assertFalse((self.path / name / 'attempt/profile').exists())
 
     def test_resume_and_review(self):
         self.assertEqual(self.summary()['totals'], {'missing': 20})
@@ -118,7 +141,7 @@ class CampaignTest(unittest.TestCase):
         report = {}
         path = self.path / 'failed-check'
         answer = attempt(path, 'R4', self.local.base, 'secret-key',
-                         Limits('fixture', 2, 20, 30, 200000, 100000), report, container=True, render=True)
+                         Limits('fixture', 2, 20, 30, 200000, 100000), report, BUNDLE, container=True, render=True)
         self.assertEqual((answer, report['status']), ('All checks passed.', 'failed'))
         self.assertEqual(report['results'], [['run_command', 'failed']])
         self.assertEqual(len(self.local.server.received), 2)
@@ -195,7 +218,7 @@ assert not os.path.exists('.git/config') and not os.access('scripts', os.W_OK)
         self.local.script([('run_command', args) for args in commands], 'public')
         report = {}
         attempt(self.path / 'review-probe', 'M1', self.local.base, 'secret-key',
-                Limits('fixture', 5, 20, 30, 500000, 100000), report, container=True)
+                Limits('fixture', 5, 20, 30, 500000, 100000), report, BUNDLE, container=True)
         self.assertEqual([d[-1] for d in report['decisions']], [True, False, False, False], report['results'])
         self.assertEqual([v for _, v in report['results']], ['completed', 'denied', 'denied', 'denied'])
 
@@ -215,7 +238,7 @@ assert.equal(fs.readFileSync('untracked.txt', 'utf8'), 'keep me\\n');
                            ('run_command', {'program': 'node', 'args': ['regression.cjs']})], 'public')
         report = {}
         attempt(self.path / 'isolation-probe', 'R2', self.local.base, 'secret-key',
-                Limits('fixture', 3, 20, 30, 300000, 100000), report, container=True)
+                Limits('fixture', 3, 20, 30, 300000, 100000), report, BUNDLE, container=True)
         self.assertEqual(report['results'], [['create_text_file', 'created'], ['run_command', 'completed']])
 
     def test_twenty_slots_with_isolated_fixture_commands(self):
@@ -267,8 +290,10 @@ assert.equal(fs.readFileSync('untracked.txt', 'utf8'), 'keep me\\n');
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--matrix', required=True, type=Path)
+    parser.add_argument('--candidate-bundle', type=Path, default=BUNDLE)
     parser.add_argument('--directory', type=Path, help='Fresh absolute output/ path for a full offline rehearsal')
     args = parser.parse_args()
+    BUNDLE = args.candidate_bundle.resolve()
     CampaignTest.matrix = args.matrix.resolve()
     CampaignTest.directory = args.directory
     unittest.main(argv=[__file__], verbosity=2)
