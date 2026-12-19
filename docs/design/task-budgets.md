@@ -38,6 +38,12 @@ same request returned the same result. A changed result, new read or other
 successful work clears the streak. Only failures trigger the pre-dispatch
 retry check. Read comparisons use bounded, in-memory digests.
 
+Dolores also compares the line ranges actually returned for a file version.
+When earlier reads cover the entire page, the runtime reminder suggests using
+the existing evidence or looking for missing information. A different range
+never counts as an identical retry solely because the lines overlap. The
+reminder cannot pause a task or prevent a read.
+
 A refusal covers the same literal program and arguments across direct and
 supervised commands in a shared task. Continue restores refusals from the
 paused receipts. New requests follow normal review. Declined one-use previews

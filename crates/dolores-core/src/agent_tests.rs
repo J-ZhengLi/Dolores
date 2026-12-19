@@ -285,6 +285,34 @@ async fn repeated_unchanged_reads_pause_before_the_next_queued_action() {
 }
 
 #[test]
+fn overlapping_pages_nudge_only_for_fully_seen_lines_and_never_spend_the_failure_streak() {
+    let mut watchdog = crate::agent_watchdog::FailureWatchdog::default();
+    let mut page = |path: &str, version: char, start: usize, count: usize| {
+        let mut request = call("page", path);
+        request.arguments = json!({"path":path,"start_line":start,"line_count":count}).to_string();
+        let result = json!({"snapshot":version.to_string().repeat(64),"startLine":start,
+            "lineCount":count,"text":"x\n".repeat(count)});
+        let record: ToolRecord = serde_json::from_value(json!({
+            "name":"read_text_file","callId":"page","target":path,"status":"read",
+            "content":result.to_string()
+        }))
+        .unwrap();
+        assert!(!watchdog.record(&request, &record));
+        assert!(!watchdog.read_recovery_due());
+        watchdog.read_notice().is_some()
+    };
+    assert!(!page("src.js", 'a', 1, 120));
+    assert!(!page("src.js", 'a', 120, 120));
+    // Different requests across two earlier pages can all be rereads.
+    for start in 102..112 {
+        assert!(page("src.js", 'a', start, 40));
+    }
+    assert!(!page("src.js", 'a', 230, 30));
+    assert!(!page("src.js", 'b', 108, 40));
+    assert!(!page("copy.js", 'a', 108, 40));
+}
+
+#[test]
 fn changed_read_results_are_progress_but_varied_failed_commands_are_not() {
     let mut watchdog = crate::agent_watchdog::FailureWatchdog::default();
     let mut record: ToolRecord = serde_json::from_value(json!({
