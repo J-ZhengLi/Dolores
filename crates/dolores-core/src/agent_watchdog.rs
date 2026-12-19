@@ -23,8 +23,14 @@ pub(crate) struct FailureWatchdog {
     unchanged_read: bool,
     pages: Vec<([u8; 32], std::ops::Range<u64>)>,
     covered_page: bool,
+    covered_streak: usize,
 }
 impl FailureWatchdog {
+    /// Changing the line range can keep the exact retry counter at zero.
+    pub fn sliding_reads(&self) -> bool {
+        self.covered_streak >= NO_PROGRESS_STREAK
+    }
+
     /// The streak stays intact. A further unchanged result must pause.
     pub fn read_recovery_due(&self) -> bool {
         self.unchanged_read && self.consecutive == NO_PROGRESS_STREAK
@@ -93,6 +99,8 @@ impl FailureWatchdog {
     }
     pub fn record(&mut self, call: &ToolCall, receipt: &ToolRecord) -> bool {
         self.unchanged_read = false;
+        let previous_page = self.pages.last().map(|p| p.0);
+        let previous_streak = std::mem::take(&mut self.covered_streak);
         self.covered_page = receipt.name == "read_text_file"
             && receipt.status == "read"
             && self.observe_page(receipt);
@@ -130,6 +138,13 @@ impl FailureWatchdog {
             }
             self.reads.insert(key, result) == Some(result)
         };
+        if self.covered_page && !self.unchanged_read && receipt.query.is_some() {
+            self.covered_streak = if previous_page == self.pages.last().map(|p| p.0) {
+                previous_streak.saturating_add(1)
+            } else {
+                1
+            };
+        }
         if failed {
             self.consecutive += 1;
             *self.failed.entry(Self::key(call)).or_default() += 1;

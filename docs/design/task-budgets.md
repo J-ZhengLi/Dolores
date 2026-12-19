@@ -44,6 +44,11 @@ the existing evidence or looking for missing information. A different range
 never counts as an identical retry solely because the lines overlap. The
 reminder cannot pause a task or prevent a read.
 
+If a model keeps changing the requested line range while reading only known
+lines, native Automatic can use [one optional context refresh](automatic-task-continuation.md).
+The tool-free summary counts as a model attempt. No command, edit or read
+is automatically replayed.
+
 A refusal covers the same literal program and arguments across direct and
 supervised commands in a shared task. Continue restores refusals from the
 paused receipts. New requests follow normal review. Declined one-use previews

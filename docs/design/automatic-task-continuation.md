@@ -27,6 +27,17 @@ needs resolution. A refused request does not count as a launch. The suggestion
 never runs anything, changes permissions, or requires a pause. A launch alone
 does not establish that a check passed.
 
+When six consecutive explicit line reads vary the request but cover only
+lines already returned from the same file version, the native main task can
+refresh context once per run. This uses the existing tool-free summary and
+durable checkpoint flow. The refresh requires Automatic with no custom
+model, tool or time cap, an available summary provider, no pending steering
+at that boundary and no plugin step policy. Normal capacity recovery takes
+priority. A missing, failed or oversized optional summary leaves the working
+context in place without retry. Stop, evidence storage errors and ordinary
+required maintenance keep their existing behavior. Overlapping ranges alone
+never count toward a failure pause.
+
 ## Current evidence and remaining seams
 
 The observed context checkpoint followed two successful summaries in the older

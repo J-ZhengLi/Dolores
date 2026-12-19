@@ -59,19 +59,173 @@ impl ToolPlugin for Tool {
         }
     }
     fn prepare(&self, c: &ToolCall) -> Result<ToolRequest, String> {
+        let args: serde_json::Value = serde_json::from_str(&c.arguments).unwrap();
         Ok(ToolRequest {
             call_id: c.id.clone(),
             name: c.name.clone(),
-            target: c.arguments.clone(),
-            query: None,
+            target: args["path"].as_str().unwrap().into(),
+            query: args["line_count"].as_u64().map(|n| format!("104:{n}")),
             diff: None,
             command: None,
             mcp: None,
         })
     }
-    async fn invoke(&self, _: &ToolRequest, _: CancellationToken) -> Result<String, String> {
+    async fn invoke(&self, request: &ToolRequest, _: CancellationToken) -> Result<String, String> {
         self.0.fetch_add(1, Ordering::SeqCst);
+        if let Some(query) = &request.query {
+            let count: usize = query.strip_prefix("104:").unwrap().parse().unwrap();
+            return Ok(serde_json::json!({
+                "snapshot": "a".repeat(64), "startLine": 104, "lineCount": count,
+                "text": "line\n".repeat(count)
+            })
+            .to_string());
+        }
         Ok("Evidence".into())
+    }
+}
+
+struct CoveredReads {
+    turns: AtomicUsize,
+    summaries: AtomicUsize,
+    saves: AtomicUsize,
+    result: Result<Option<context_recovery::ContextCheckpoint>, String>,
+}
+
+#[async_trait::async_trait]
+impl ModelProvider for CoveredReads {
+    fn descriptor(&self) -> PluginDescriptor {
+        PluginDescriptor {
+            id: "covered-reads",
+            kind: "provider",
+            api_version: 1,
+        }
+    }
+    async fn stream(
+        &self,
+        _: Vec<Message>,
+        _: mpsc::Sender<String>,
+        _: CancellationToken,
+    ) -> Result<(), String> {
+        unreachable!()
+    }
+    async fn tool_turn(
+        &self,
+        m: &[AgentMessage],
+        _: &[ToolSpec],
+        _: CancellationToken,
+    ) -> Result<AgentTurn, String> {
+        let n = self.turns.fetch_add(1, Ordering::SeqCst);
+        assert!(m
+            .iter()
+            .any(|m| m.role == "user" && m.content.contains("Original task 世界")));
+        if self.saves.load(Ordering::SeqCst) == 0 {
+            assert_eq!(m.iter().filter(|m| m.role == "tool").count(), n);
+        } else {
+            assert!(m.iter().any(|m| m.content.contains("Verify the repair")));
+        }
+        Ok(AgentTurn {
+            content: if n < 15 {
+                String::new()
+            } else {
+                "Finished".into()
+            },
+            calls: if n < 15 {
+                vec![ToolCall {
+                    id: format!("page-{n}"),
+                    name: "read_text_file".into(),
+                    arguments:
+                        serde_json::json!({"path":"src.js","start_line":104,"line_count":20-n})
+                            .to_string(),
+                }]
+            } else {
+                vec![]
+            },
+            usage: None,
+            output_limit: false,
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl ToolApproval for CoveredReads {
+    fn task_segments_available(&self) -> bool {
+        true
+    }
+    fn context_recovery_available(&self) -> bool {
+        true
+    }
+    async fn compact_context(
+        &self,
+        m: &[AgentMessage],
+        _: CancellationToken,
+    ) -> Result<Option<context_recovery::ContextCheckpoint>, String> {
+        // One original read followed by six fully covered, distinct ranges.
+        assert_eq!(self.turns.load(Ordering::SeqCst), 7);
+        assert_eq!(m.iter().filter(|m| m.role == "tool").count(), 7);
+        assert_eq!(self.summaries.fetch_add(1, Ordering::SeqCst), 0);
+        self.result.clone()
+    }
+    async fn save_task_segment(
+        &self,
+        summary: &AgentSummary,
+        m: &[AgentMessage],
+        _: CancellationToken,
+    ) -> Result<(String, u32), String> {
+        assert_eq!(self.turns.load(Ordering::SeqCst), 7);
+        assert_eq!(summary.tools.len(), 7);
+        assert!(m.iter().any(|m| m.content.contains("Verify the repair")));
+        self.saves.fetch_add(1, Ordering::SeqCst);
+        Ok(("fixture-run".into(), 1))
+    }
+    async fn authorize(&self, _: &ToolRequest, _: CancellationToken) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn covered_ranges_refresh_once_when_automatic_and_continue_on_failed_summary() {
+    let valid = context_recovery::ContextCheckpoint::parse(
+        r#"{"decisions":["Keep constraints"],"progress":["Read source"],"remaining":["Verify the repair"]}"#
+    ).unwrap();
+    for (result, cap) in [
+        (Ok(Some(valid.clone())), None),
+        (Ok(None), None),
+        (Err("Unavailable".into()), None),
+        (Ok(Some(valid)), Some(25)),
+    ] {
+        let attempted = usize::from(cap.is_none());
+        let saved = usize::from(attempted == 1 && matches!(result, Ok(Some(_))));
+        let host = CoveredReads {
+            turns: 0.into(),
+            summaries: 0.into(),
+            saves: 0.into(),
+            result,
+        };
+        let tool = Arc::new(Tool(AtomicUsize::new(0)));
+        let (tx, _rx) = mpsc::channel(256);
+        let reply = run_agent_with_budget(
+            &host,
+            preview_context(vec![], "Original task 世界").unwrap(),
+            &[tool.clone() as Arc<dyn ToolPlugin>],
+            &host,
+            tx,
+            CancellationToken::new(),
+            TaskBudget {
+                model_calls: cap,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.pause, None);
+        assert_eq!(host.summaries.load(Ordering::SeqCst), attempted);
+        assert_eq!(host.saves.load(Ordering::SeqCst), saved);
+        assert_eq!(reply.summary.model_calls, 16 + attempted);
+        assert_eq!(tool.0.load(Ordering::SeqCst), 15);
+        assert_eq!(
+            reply.summary.tools.len() + reply.summary.archive.as_ref().map_or(0, |a| a.tool_count),
+            15
+        );
     }
 }
 struct Host {

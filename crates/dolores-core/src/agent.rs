@@ -795,6 +795,7 @@ pub async fn run_agent_with_step_prompt(
     let mut prompt_step = 0;
     let mut forced_compaction = None;
     let mut overflow_retry_used = false;
+    let mut read_refresh_attempted = false;
     // Keep a selected fallback for this run only; do not mutate saved settings.
     let mut buffered_responses = false;
     let mut failures = crate::agent_watchdog::FailureWatchdog::default();
@@ -861,6 +862,19 @@ pub async fn run_agent_with_step_prompt(
         let rejected_tokens = forced_compaction.take();
         let overall_pressure = capacity.pressure_percent.saturating_add(protocol_pressure);
         let mut needs_compaction = rejected_tokens.is_some() || overall_pressure >= 80;
+        // A run of shrinking or sliding pages can teach the model to repeat the
+        // same tool pattern indefinitely. Offer a single fresh working context.
+        // Never displace required maintenance or an installed compaction policy.
+        let read_refresh = !needs_compaction
+            && !read_refresh_attempted
+            && rolling
+            && recovery_available
+            && step_prompt.is_none()
+            && steering.is_empty()
+            && runtime_budget.model_calls.is_none()
+            && runtime_budget.tool_calls.is_none()
+            && runtime_budget.elapsed_seconds.is_none()
+            && failures.sliding_reads();
         let mut compaction_deferred = false;
         let mut compacted = false;
         if needs_compaction && (!recovery_available || summary.model_calls + 1 >= model_limit) {
@@ -893,7 +907,8 @@ pub async fn run_agent_with_step_prompt(
                 }
             }
         }
-        if needs_compaction {
+        if needs_compaction || read_refresh {
+            read_refresh_attempted |= read_refresh;
             emit(
                 &events,
                 AgentEvent::TaskMaintenance { active: true },
@@ -949,6 +964,8 @@ pub async fn run_agent_with_step_prompt(
                 .await?;
                 match result {
                     Ok(checkpoint) => break checkpoint,
+                    // An optional refresh can fail without invalidating the old context.
+                    Err(_) if read_refresh => break None,
                     Err(error) => {
                         if let Some(delay) = provider
                             .model_retry_delay(&error)
@@ -981,18 +998,24 @@ pub async fn run_agent_with_step_prompt(
                 }
             };
             if let Some(checkpoint) = checkpoint {
-                messages = match crate::context_recovery::restored_context(
+                match crate::context_recovery::restored_context(
                     &instructions,
                     &checkpoint,
                     &summary.tools,
                     &summary.work,
                     &base_system,
                 ) {
-                    Ok(context) => context,
+                    Ok(context) if !read_refresh || crate::context_recovery::context_capacity(
+                        &context, &specs, provider.context_window_tokens(), settings, recovery_available
+                    ).is_ok_and(|c| c.pressure_percent.saturating_add(protocol_pressure) < 80) => {
+                        messages = context;
+                        capacity_band = 0;
+                        compacted = true;
+                    }
+                    Ok(_) => {}
+                    Err(_) if read_refresh => {}
                     Err(error) => return Ok(checkpoint_reply(summary,&format!("Task context needs inspection: {error} Completed receipts remain; no next request was dispatched."))),
-                };
-                capacity_band = 0;
-                compacted = true;
+                }
             }
             emit(
                 &events,
