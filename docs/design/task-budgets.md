@@ -17,10 +17,18 @@ including delegated calls and archived receipts. Children keep their own
 smaller limits across follow-ups. Child instructions name a shared parent limit
 only for a field with a numeric value.
 
-Failure detection stops before a third identical failed request or after six
-consecutive attempts without progress. Canonical argument JSON and the tool
-name identify retries independently of call IDs. The check also runs between
-queued calls. A pause prevents later effects and retains the results.
+Failure detection stops before a third identical failed request. After six
+consecutive attempts without progress it stops any remaining queued actions.
+Canonical argument JSON and the tool name identify retries independently of
+call IDs. A pause prevents later effects and retains the results.
+
+If the sixth attempt is an unchanged read at the end of a batch, a main task
+running Automatic with no model or tool cap gets one chance to change course.
+The next request includes the evidence and a reminder to choose a different
+action. An earlier reminder also flags unchanged reads before this point.
+The streak stays intact until progress resumes. Another unchanged read or
+failure pauses the task. Failed requests, denials and commands are never
+automatically replayed. All ordinary review and budget checks still apply.
 
 Nonzero or incomplete final command receipts and MCP `isError` results count
 as failures. A running command session or session list cannot clear a failure.

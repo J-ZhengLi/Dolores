@@ -80,6 +80,118 @@ struct Host {
     pending: AtomicBool,
     saves: AtomicUsize,
 }
+
+struct RepeatedRead {
+    recover: bool,
+    queued: bool,
+}
+
+#[async_trait::async_trait]
+impl ModelProvider for RepeatedRead {
+    fn descriptor(&self) -> PluginDescriptor {
+        PluginDescriptor {
+            id: "read-loop",
+            kind: "provider",
+            api_version: 1,
+        }
+    }
+    async fn stream(
+        &self,
+        _: Vec<Message>,
+        _: mpsc::Sender<String>,
+        _: CancellationToken,
+    ) -> Result<(), String> {
+        unreachable!()
+    }
+    async fn tool_turn(
+        &self,
+        messages: &[AgentMessage],
+        _: &[ToolSpec],
+        _: CancellationToken,
+    ) -> Result<AgentTurn, String> {
+        let n = messages.iter().filter(|m| m.role == "tool").count();
+        let status = &messages.last().unwrap().content;
+        assert_eq!(messages.iter().filter(|m| m.role == "user").count(), 1);
+        assert_eq!(
+            status.contains("returned unchanged evidence"),
+            (2..=7).contains(&n)
+        );
+        assert_eq!(status.contains("Change course now"), n == 7);
+        assert!(n <= 8 && (n != 8 || self.recover));
+        let request = |id: usize, path: &str| ToolCall {
+            id: format!("item-{id}"),
+            name: "read_text_file".into(),
+            arguments: format!(r#"{{"path":"{path}"}}"#),
+        };
+        let mut calls = vec![];
+        if n < 8 {
+            calls.push(request(
+                n,
+                if n == 7 && self.recover {
+                    "new"
+                } else {
+                    "same"
+                },
+            ));
+            if n == 6 && self.queued {
+                calls.push(request(n + 1, "must-not-run"));
+            }
+        }
+        Ok(AgentTurn {
+            content: if calls.is_empty() {
+                "Finished".into()
+            } else {
+                String::new()
+            },
+            calls,
+            usage: None,
+            output_limit: false,
+        })
+    }
+}
+
+#[tokio::test]
+async fn automatic_read_loop_warns_then_allows_one_change_of_course_only_between_batches() {
+    for (recover, queued, capped, attempts) in [
+        (true, false, false, 8),
+        (false, false, false, 8),
+        (true, true, false, 7),
+        (true, false, true, 7),
+    ] {
+        let tool = Arc::new(Tool(AtomicUsize::new(0)));
+        let host = Host {
+            stop: false,
+            fail: false,
+            pending: AtomicBool::new(false),
+            saves: AtomicUsize::new(0),
+        };
+        let (tx, _rx) = mpsc::channel(128);
+        let reply = run_agent_with_budget(
+            &RepeatedRead { recover, queued },
+            preview_context(vec![], "Original task").unwrap(),
+            &[tool.clone() as Arc<dyn ToolPlugin>],
+            &host,
+            tx,
+            CancellationToken::new(),
+            TaskBudget {
+                tool_calls: capped.then_some(7),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(tool.0.load(Ordering::SeqCst), attempts);
+        assert_eq!(reply.summary.tools.len(), attempts);
+        assert_eq!(
+            reply.pause,
+            if recover && !queued && !capped {
+                None
+            } else {
+                Some(PauseReason::NoProgress)
+            }
+        );
+    }
+}
 #[async_trait::async_trait]
 impl ToolApproval for Host {
     fn task_segments_available(&self) -> bool {

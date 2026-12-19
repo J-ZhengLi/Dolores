@@ -2,6 +2,8 @@ use super::{CommandOutcome, ToolCall, ToolRecord};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+const NO_PROGRESS_STREAK: usize = 6;
+
 /// Track unsuccessful attempts and unchanged project reads between useful actions.
 /// Only failures can prevent a request before its result is known.
 #[derive(Default)]
@@ -9,8 +11,24 @@ pub(crate) struct FailureWatchdog {
     failed: BTreeMap<String, usize>,
     reads: BTreeMap<[u8; 32], [u8; 32]>,
     consecutive: usize,
+    unchanged_read: bool,
 }
 impl FailureWatchdog {
+    /// The streak stays intact. A further unchanged result must pause.
+    pub fn read_recovery_due(&self) -> bool {
+        self.unchanged_read && self.consecutive == NO_PROGRESS_STREAK
+    }
+
+    pub fn read_notice(&self) -> Option<&'static str> {
+        if !self.unchanged_read {
+            None
+        } else if self.read_recovery_due() {
+            Some("\nA repeated read returned unchanged evidence. Change course now. Use the evidence you already have to make the smallest permitted repair or check, or identify the precise blocker. Another unchanged result will pause the task. Respect denied requests.")
+        } else {
+            Some("\nA repeated read returned unchanged evidence. Avoid repeating searches. Apply what you learned to the user's next unmet requirement. For coding, address the first failing check, then rerun it if permitted.")
+        }
+    }
+
     fn key(call: &ToolCall) -> String {
         let arguments = serde_json::from_str::<serde_json::Value>(&call.arguments)
             .map(|v| v.to_string())
@@ -21,6 +39,7 @@ impl FailureWatchdog {
         self.failed.get(&Self::key(call)).copied().unwrap_or(0) >= 2
     }
     pub fn record(&mut self, call: &ToolCall, receipt: &ToolRecord) -> bool {
+        self.unchanged_read = false;
         let session = receipt.name == "command_session" && receipt.status == "completed";
         if session {
             let value: serde_json::Value =
@@ -32,7 +51,7 @@ impl FailureWatchdog {
                 )
             {
                 // A poll or launch is not a successful check between failures.
-                return false;
+                return self.consecutive >= NO_PROGRESS_STREAK;
             }
         }
         let failed = !matches!(
@@ -47,7 +66,7 @@ impl FailureWatchdog {
             receipt.name.as_str(),
             "read_text_file" | "list_folder" | "search_text"
         );
-        let unchanged = !failed && read && {
+        self.unchanged_read = !failed && read && {
             let key = Sha256::digest(Self::key(call)).into();
             let result = Sha256::digest(&receipt.content).into();
             if self.reads.len() >= 128 && !self.reads.contains_key(&key) {
@@ -58,7 +77,7 @@ impl FailureWatchdog {
         if failed {
             self.consecutive += 1;
             *self.failed.entry(Self::key(call)).or_default() += 1;
-        } else if unchanged {
+        } else if self.unchanged_read {
             self.consecutive += 1;
         } else {
             if !read {
@@ -67,6 +86,6 @@ impl FailureWatchdog {
             self.failed.clear();
             self.consecutive = 0;
         }
-        self.consecutive >= 6
+        self.consecutive >= NO_PROGRESS_STREAK
     }
 }

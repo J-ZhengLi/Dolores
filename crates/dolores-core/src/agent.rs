@@ -495,6 +495,28 @@ async fn emit(
         result = events.send(event) => result.map_err(|_| "Conversation window closed.".into()),
     }
 }
+// Only describe argument and range errors. Missing, private and inaccessible
+// paths must give the same response without echoing a name or an OS error.
+fn read_file_failure(error: &str) -> String {
+    match error {
+        "Invalid file arguments." =>
+            "read_text_file requires a string path. To start reading, send only path. Optional integer fields are start_line and line_count, or start_byte and max_bytes.",
+        "Choose line ranges or byte ranges, not both." =>
+            "Choose one range for read_text_file. Use start_line with optional line_count, or start_byte with optional max_bytes.",
+        "Use start_line > 0 and line_count 1–120." =>
+            "Supply start_line (1–1048577) for a line range. Optional line_count must be 1–120.",
+        "Use max_bytes 1–65536 and start_byte from nextByte." =>
+            "Use max_bytes 1–65536. Set start_byte to 0 or nextByte from the previous read.",
+        "Invalid UTF-8 byte cursor. Use nextByte."
+        | "Invalid UTF-8 byte cursor. Use nextByte from the previous read." =>
+            "Invalid UTF-8 byte cursor. Set start_byte to 0 or nextByte from the previous read.",
+        "Range is beyond the file. Read earlier lines."
+        | "Range is beyond the file. Read earlier lines or bytes." => error,
+        _ => "File unavailable or blocked. Use list_folder to find a regular UTF-8 file. Pass its exact project-relative path with forward slashes. Avoid command or container paths, aliases, private files and VCS metadata.",
+    }
+    .into()
+}
+
 fn command_session_failure(error: String) -> String {
     if error.len() > 1024 || error.contains('\0') {
         return "Command session could not complete. Inspect Commands for the latest receipt and retained output before reviewing a fresh operation; nothing was retried.".into();
@@ -1101,6 +1123,11 @@ pub async fn run_agent_with_step_prompt(
         }
         // Put changing runtime state after stable history, without synthetic user input.
         if number > 1 {
+            if used.model_calls < model_limit && used.tool_calls < tool_limit {
+                if let Some(notice) = failures.read_notice() {
+                    runtime_status.push_str(notice);
+                }
+            }
             if !child
                 && used.model_calls < model_limit
                 && used.tool_calls < tool_limit
@@ -1626,7 +1653,8 @@ pub async fn run_agent_with_step_prompt(
             calls: turn.calls.clone(),
             call_id: None,
         });
-        for call in turn.calls {
+        let batch_len = turn.calls.len();
+        for (index, call) in turn.calls.into_iter().enumerate() {
             if let Some(prompt) = step_prompt {
                 if let Err(error) = prompt.check() {
                     return Ok(checkpoint_reply(summary, &error));
@@ -1772,6 +1800,8 @@ pub async fn run_agent_with_step_prompt(
                             "Invalid command arguments." => "run_command requires an executable name or path as program and literal args (array of strings), within 32 KiB JSON and 32 arguments. Shells and interpreters must be selected explicitly as program. For larger scripts, create a script file and run that file.".into(),
                             _ => error,
                         }
+                    } else if call.name == "read_text_file" {
+                        read_file_failure(&error)
                     } else if call.name == "edit_text_file" {
                         match error.as_str() {
                             MISSING_EDIT_SNAPSHOT | MISSING_SPAN_SNAPSHOT | INVALID_SPAN_END | UNCHANGED_SPAN | "Snapshot changed. Read the file again and prepare a fresh edit. No edit was applied." => error,
@@ -1984,6 +2014,8 @@ pub async fn run_agent_with_step_prompt(
                                     command_session_failure(error)
                                 } else if request.name == "run_command" {
                                     "Command could not complete. Check the executable and permissions, then review a fresh request. Command file changes may remain.".into()
+                                } else if request.name == "read_text_file" {
+                                    read_file_failure(&error)
                                 } else if request.name == "edit_text_file" {
                                     if error == "File changed since preview. No edit was applied." {
                                         error
@@ -2066,7 +2098,14 @@ pub async fn run_agent_with_step_prompt(
                     summary,
                 });
             }
-            if no_progress {
+            // Only Automatic may try a different action after an unchanged read.
+            // Never let later actions in the same batch run past the watchdog.
+            let replan = rolling
+                && runtime_budget.model_calls.is_none()
+                && runtime_budget.tool_calls.is_none()
+                && index + 1 == batch_len
+                && failures.read_recovery_due();
+            if no_progress && !replan {
                 return Ok(no_progress_reply(summary));
             }
             if call.name == "read_scoped_instructions" && status == "completed" {
