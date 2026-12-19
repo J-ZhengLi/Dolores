@@ -91,4 +91,13 @@ for comparison. The old build tree can be removed after review.
   scripted steps. All 819 embedded files matched Git after line ending
   normalization. Its bridge SHA-256 is
   `7a6dee93eca474a1079d4ed372af828f1571ea22beeab1ec49b6704855dccdec`.
-  The earlier EH10 result applies only to the original build.
+  Its own EH10 repeat passed on the six public journeys. The run journals
+  identify source bundle
+  `sha256:f17cde31aee4acc834cce854d52bfc7d882a140282977a20cc160a2013f9c4d7`.
+  An initial combined run left a managed prompt branch in the worktree list
+  and exceeded the UI runner deadline. Running the four groups in separate
+  profiles as specified above passed all 17 rendered cases. The replacement
+  also passed the second interruption, 160-step soak, extension lifecycle,
+  eight local isolation checks, notification fixture, normal window launch
+  and schema 38 upgrade with cold reopen. The nine preserved input digests
+  matched. Live coding performance remains unverified.

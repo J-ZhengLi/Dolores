@@ -4,8 +4,8 @@
 [scripted matrix](evaluation.md#first-scripted-cases) includes the ten coding
 tasks, interruption cases and safety controls. DD1–DD4 have deterministic
 and Windows recovery coverage. [EH10](../../qualification/integrated-harness.md)
-passed at `3826f7b`. The bounded comparison driver has completed its offline
-rehearsal. Live model evaluation, unseen tasks and the final decision on one
+passed on the replacement build of `3826f7b`. The comparison driver supports
+explicitly uncapped local inference. Live evaluation, unseen tasks and the decision on one
 frozen candidate remain open.
 
 **I3 recovery** — New pauses retain applied local corrections in order.
@@ -308,8 +308,8 @@ SQLite, retyping the task or granting broader access.
   counts, conditions and limitations in the owning qualification record.
   The original Windows candidate at `3826f7b` is no longer on disk. The
   [replacement build](../../qualification/integrated-harness.md#limits)
-  from that revision passed the 21 scripted steps. It needs its own EH10
-  evidence. Later test drivers run outside the product.
+  from that revision passed the 21 scripted steps and the six EH10 journeys
+  in fresh profiles. Later test drivers run outside the product.
 - [ ] **DD5.3** Use the candidate on three previously unseen, bounded Dolores
   tasks in isolated clean copies of public source. Include a regression test,
   a cross-file fix and a small feature. Record acceptance criteria before each.
